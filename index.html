@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0c0e">
+<title>JOY STUDIO — RAW develop</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0e'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%234c9ffe' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css?v=15">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#/cull" aria-label="JOY STUDIO home">JOY<span>STUDIO</span></a>
+  <nav class="tabs" aria-label="Workspace">
+    <a href="#/cull" data-tab="cull" data-i18n="tab.cull">Cull</a>
+    <a href="#/edit" data-tab="edit" data-i18n="tab.develop">Develop</a>
+  </nav>
+  <div class="stages" id="stages" aria-label="Rounds" data-i18n-aria="stages.label"></div>
+  <div class="top-right">
+    <span class="status" id="status"></span>
+    <button class="lang-btn" id="btn-lang" aria-label="Language">EN</button>
+    <button class="ghost-btn" id="btn-help" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" data-i18n-title="help.title" data-i18n-aria="help.title">?</button>
+    <button class="btn primary small" id="btn-save" data-i18n="save">Save</button>
+  </div>
+</header>
+
+<main>
+  <!-- CULL ------------------------------------------------------------ -->
+  <section id="view-cull" class="view" hidden>
+    <div class="cull-bar">
+      <label class="tool"><span data-i18n="bar.view">View</span>
+        <select id="f-show">
+          <option value="all" data-i18n="opt.all">All</option>
+          <option value="checked" data-i18n="opt.checked">Checked</option>
+          <option value="unchecked" data-i18n="opt.unchecked">Unchecked</option>
+        </select>
+      </label>
+      <label class="tool"><span data-i18n="bar.sort">Sort</span>
+        <select id="f-sort">
+          <option value="time" data-i18n="opt.time">Capture time</option>
+          <option value="name" data-i18n="opt.name">File name</option>
+        </select>
+      </label>
+      <label class="tool"><span data-i18n="bar.gap">Similar = shot within</span>
+        <select id="f-gap">
+          <option value="1">1 s</option>
+          <option value="2" selected>2 s</option>
+          <option value="5">5 s</option>
+          <option value="10">10 s</option>
+          <option value="30">30 s</option>
+        </select>
+      </label>
+      <label class="tool"><span data-i18n="bar.size">Size</span> <input id="f-size" type="range" min="120" max="400" value="210"></label>
+      <button class="tbtn add-btn" id="btn-add-files" data-i18n="bar.addFiles" data-i18n-title="bar.addFilesTitle">Files</button>
+      <button class="tbtn add-btn" id="btn-add-folder" data-i18n="bar.addFolder" data-i18n-title="bar.addFolderTitle">Folder</button>
+      <span class="count" id="count"></span>
+      <span class="sp"></span>
+      <button class="tbtn" id="btn-large"><span data-i18n="bar.large">Large view</span> <kbd>Enter</kbd></button>
+      <button class="tbtn" id="btn-side2"><span data-i18n="bar.side2">Side by side</span> <kbd>2</kbd></button>
+      <button class="tbtn" id="btn-side4"><span data-i18n="bar.side4">Side by side</span> <kbd>4</kbd></button>
+      <button class="tbtn" id="btn-group"><span data-i18n="bar.similar">Similar shots</span> <kbd>G</kbd></button>
+      <span class="pin-box" id="pin-box" hidden>
+        <span class="pin-text" id="pin-text"></span>
+        <button class="tbtn on" id="btn-pin"><span data-i18n="bar.pin">Compare picked</span> <kbd>V</kbd></button>
+        <button class="tbtn" id="btn-pin-clear" data-i18n="bar.clear">Clear</button>
+      </span>
+      <button class="tbtn" id="btn-next"><span data-i18n="bar.next">Next round</span> <kbd>N</kbd></button>
+      <button class="tbtn primary" id="btn-develop" data-i18n="bar.develop">Develop</button>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="hintbar">
+      <span><kbd>Space</kbd> <span data-i18n="hint.check">check</span></span>
+      <span><kbd>Enter</kbd> <span data-i18n="hint.large">large view</span></span>
+      <span><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> <span data-i18n="hint.side">side by side</span></span>
+      <span><kbd>G</kbd> <span data-i18n="hint.similar">similar shots</span></span>
+      <span><kbd>C</kbd> <span data-i18n="hint.compareAdd">add to compare</span></span>
+      <span><kbd>V</kbd> <span data-i18n="hint.compareView">compare added</span></span>
+      <span><kbd>Z</kbd> <span data-i18n="hint.zoom">100% zoom</span></span>
+      <span><kbd>N</kbd> <span data-i18n="hint.next">next round</span></span>
+      <span><kbd>B</kbd> <span data-i18n="hint.back">back</span></span>
+      <span><kbd>F</kbd> <span data-i18n="hint.view">view</span></span>
+      <a class="credit" href="https://rawsnap.org/" target="_blank" rel="noopener" data-i18n="credit">Samples: rawsnap.org · CC0</a>
+    </div>
+  </section>
+
+  <!-- EDIT ------------------------------------------------------------ -->
+  <section id="view-edit" class="view" hidden>
+    <div class="editor">
+      <div class="stage" id="stage">
+        <canvas id="canvas" aria-label="Develop preview"></canvas>
+        <div class="stage-tools">
+          <button class="btn ghost" id="btn-before" title="Hold to see the original" data-i18n="editor.before" data-i18n-title="editor.beforeTitle">Before</button>
+          <button class="btn ghost" id="btn-reset" title="Reset all adjustments" data-i18n="editor.reset" data-i18n-title="editor.resetTitle">Reset</button>
+          <button class="btn primary" id="btn-export" title="Export the current look" data-i18n="editor.export" data-i18n-title="editor.exportTitle">Export</button>
+        </div>
+        <div class="stage-info" id="stage-info"></div>
+      </div>
+      <aside class="panel" aria-label="Adjustments" data-i18n-aria="panel.title">
+        <div class="panel-head">
+          <div class="panel-title" id="photo-title"></div>
+          <div class="panel-meta" id="photo-meta"></div>
+        </div>
+        <div class="panel-scroll" id="panel-scroll"></div>
+        <div class="panel-foot" data-i18n-html="panel.footHtml">Double-click = reset · <kbd>Shift</kbd> = fine</div>
+      </aside>
+    </div>
+    <div class="filmstrip" id="filmstrip" aria-label="Photos"></div>
+  </section>
+</main>
+
+<!-- VIEWER ------------------------------------------------------------ -->
+<div class="viewer" id="viewer" hidden>
+  <div class="vtop">
+    <button class="tbtn" id="v-back"><span data-i18n="viewer.grid">Grid</span> <kbd>Esc</kbd></button>
+    <span class="v-info" id="v-info"></span>
+    <span class="sp"></span>
+    <span class="v-label" data-i18n="viewer.side">Side by side</span>
+    <button class="tbtn" data-n="1">1</button>
+    <button class="tbtn" data-n="2">2</button>
+    <button class="tbtn" data-n="3">3</button>
+    <button class="tbtn" data-n="4">4</button>
+    <button class="tbtn" id="v-group"><span data-i18n="viewer.similar">Similar shots</span> <kbd>G</kbd></button>
+    <button class="tbtn" id="v-zoom"><span data-i18n="viewer.zoom">100% zoom</span> <kbd>Z</kbd></button>
+    <button class="tbtn primary" id="v-develop" data-i18n="viewer.develop">Develop</button>
+  </div>
+  <div class="panes" id="panes"></div>
+</div>
+
+<!-- MODAL ------------------------------------------------------------- -->
+<div class="modal" id="modal" hidden>
+  <div class="modal-box" id="modal-box" role="dialog" aria-modal="true"></div>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="js/app.js?v=15"></script>
+</body>
+</html>
