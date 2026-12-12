@@ -286,13 +286,14 @@ export class Renderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
-  static renderTo(img, params, width, height) {
+  static renderTo(img, params, width, height, bypass = false) {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const r = new Renderer(canvas);
     r.setImage(img);
     r.setParams(params);
+    r.setBypass(bypass);
     r.render();
     return canvas;
   }

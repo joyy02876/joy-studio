@@ -1075,6 +1075,24 @@ main { flex: 1; min-height: 0; position: relative; }
 .keys tr:last-child td { border-bottom: 0; }
 .keys kbd { margin-right: 3px; }
 .mnote { margin: 11px 0 0; font-size: 11px; line-height: 1.5; color: var(--dim-2); }
+.mnote.warn { color: #f0b267; }
+.vprog { margin-top: 13px; display: flex; align-items: center; gap: 10px; }
+.vbar {
+  flex: 1;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+}
+.vbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 99px;
+  background: var(--accent);
+  transition: width .12s linear;
+}
+.vprog span { font-size: 11px; color: var(--dim-2); white-space: nowrap; }
 .savedest {
   margin-top: 11px;
   padding: 10px 11px;

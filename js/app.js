@@ -172,6 +172,7 @@ const els = {
   before: $('#btn-before'),
   reset: $('#btn-reset'),
   export: $('#btn-export'),
+  exportVideo: $('#btn-export-video'),
   toast: $('#toast'),
   libTab: document.querySelector('[data-tab="library"]'),
   cullTab: document.querySelector('[data-tab="cull"]'),
@@ -2932,6 +2933,339 @@ async function exportPhoto() {
   }
 }
 
+/* ---------------------------------------------------- before/after video */
+function videoCodecList() {
+  return ['vp09.00.10.08', 'vp8'];
+}
+
+async function pickVideoCodec(width, height, bitrate, framerate) {
+  if (typeof VideoEncoder !== 'function' || typeof VideoFrame !== 'function') return null;
+  for (const codec of videoCodecList()) {
+    try {
+      const res = await VideoEncoder.isConfigSupported({ codec, width, height, bitrate, framerate });
+      if (res.supported) return codec;
+    } catch {}
+  }
+  return null;
+}
+
+function wipeAt(t, dur) {
+  const x = t / dur;
+  const hold = 0.15;
+  const sweep = 0.35;
+  if (x < hold) return 1;
+  if (x < hold + sweep) return 1 - (x - hold) / sweep;
+  if (x < hold + sweep + hold) return 0;
+  return clamp((x - 2 * hold - sweep) / sweep, 0, 1);
+}
+
+function drawBATag(ctx, text, x, y, size, align) {
+  ctx.save();
+  ctx.font = `600 ${Math.round(size * 0.62)}px system-ui, -apple-system, sans-serif`;
+  const padX = size * 0.5;
+  const padY = size * 0.32;
+  const tw = ctx.measureText(text).width;
+  const bh = size * 0.62 + padY * 2;
+  const bx = align === 'right' ? x - tw - padX * 2 : x;
+  ctx.fillStyle = 'rgba(10, 11, 13, 0.55)';
+  if (ctx.roundRect) {
+    ctx.beginPath();
+    ctx.roundRect(bx, y - bh / 2, tw + padX * 2, bh, 4);
+    ctx.fill();
+  } else {
+    ctx.fillRect(bx, y - bh / 2, tw + padX * 2, bh);
+  }
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, bx + padX, y + 1);
+  ctx.restore();
+}
+
+function drawBAFrame(ctx, before, after, w, h, p, tagBefore, tagAfter) {
+  const x = Math.round(p * w);
+  ctx.drawImage(after, 0, 0);
+  if (x > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, x, h);
+    ctx.clip();
+    ctx.drawImage(before, 0, 0);
+    ctx.restore();
+  }
+  const size = Math.max(18, Math.round(h * 0.034));
+  drawBATag(ctx, tagBefore, size * 0.9, h - size * 0.9, size, 'left');
+  drawBATag(ctx, tagAfter, w - size * 0.9, h - size * 0.9, size, 'right');
+  ctx.save();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.fillRect(x - 1, 0, 2, h);
+  const r = Math.max(11, Math.round(h * 0.021));
+  ctx.beginPath();
+  ctx.arc(x, h / 2, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(12, 13, 15, 0.6)';
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, Math.round(h * 0.0026));
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+  for (const dir of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(x + dir * r * 0.46, h / 2 - r * 0.34);
+    ctx.lineTo(x + dir * r * 0.16, h / 2);
+    ctx.lineTo(x + dir * r * 0.46, h / 2 + r * 0.34);
+    ctx.lineWidth = Math.max(2, Math.round(h * 0.0032));
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* Minimal WebM (EBML) writer: VP8/VP9 video track, one cluster per keyframe. */
+function idBytes(id) {
+  if (id > 0xFFFFFF) return Uint8Array.of((id >>> 24) & 255, (id >>> 16) & 255, (id >>> 8) & 255, id & 255);
+  if (id > 0xFFFF) return Uint8Array.of((id >>> 16) & 255, (id >>> 8) & 255, id & 255);
+  if (id > 0xFF) return Uint8Array.of((id >>> 8) & 255, id & 255);
+  return Uint8Array.of(id);
+}
+
+function sizeVint(n) {
+  let len = 1;
+  while (len < 8 && n >= 2 ** (7 * len) - 1) len += 1;
+  const out = new Uint8Array(len);
+  let v = n;
+  for (let i = len - 1; i >= 0; i -= 1) {
+    out[i] = v % 256;
+    v = Math.floor(v / 256);
+  }
+  out[0] |= 1 << (8 - len);
+  return out;
+}
+
+function joinBytes(parts) {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+function element(id, payload) {
+  const idb = idBytes(id);
+  const size = sizeVint(payload.length);
+  const out = new Uint8Array(idb.length + size.length + payload.length);
+  out.set(idb, 0);
+  out.set(size, idb.length);
+  out.set(payload, idb.length + size.length);
+  return out;
+}
+
+function uintPayload(n) {
+  const bytes = [];
+  let v = Math.max(0, Math.floor(n));
+  do {
+    bytes.unshift(v % 256);
+    v = Math.floor(v / 256);
+  } while (v > 0);
+  return Uint8Array.from(bytes);
+}
+
+function uintEl(id, n) { return element(id, uintPayload(n)); }
+function strEl(id, s) { return element(id, new TextEncoder().encode(s)); }
+function floatEl(id, n) {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setFloat64(0, n, false);
+  return element(id, b);
+}
+function i16(n) {
+  const b = new Uint8Array(2);
+  new DataView(b.buffer).setInt16(0, n, false);
+  return b;
+}
+
+function muxWebm({ width, height, codec, fps, durationMs, clusters }) {
+  const ebml = element(0x1A45DFA3, joinBytes([
+    uintEl(0x4286, 1), uintEl(0x42F7, 1), uintEl(0x42F2, 4), uintEl(0x42F3, 8),
+    strEl(0x4282, 'webm'), uintEl(0x4287, 2), uintEl(0x4285, 2),
+  ]));
+  const info = element(0x1549A966, joinBytes([
+    uintEl(0x2AD7B1, 1000000),
+    floatEl(0x4489, durationMs),
+    strEl(0x4D80, 'JOY STUDIO'),
+    strEl(0x5741, 'JOY STUDIO'),
+  ]));
+  const track = element(0xAE, joinBytes([
+    uintEl(0xD7, 1),
+    uintEl(0x73C5, Math.floor(Math.random() * 2 ** 32)),
+    uintEl(0x83, 1),
+    strEl(0x86, codec === 'vp8' ? 'V_VP8' : 'V_VP9'),
+    uintEl(0x23E383, Math.round(1e9 / fps)),
+    element(0xE0, joinBytes([uintEl(0xB0, width), uintEl(0xBA, height)])),
+  ]));
+  const clusterEls = clusters.map((c) => element(0x1F43B675, joinBytes([
+    uintEl(0xE7, c.time),
+    ...c.frames.map((f) => element(0xA3, joinBytes([
+      Uint8Array.of(0x81), i16(f.rel), Uint8Array.of(f.key ? 0x80 : 0x00), f.data,
+    ]))),
+  ])));
+  const segment = element(0x18538067, joinBytes([info, element(0x1654AE6B, track), ...clusterEls]));
+  return new Blob([ebml, segment], { type: 'video/webm' });
+}
+
+async function encodeBeforeAfterVideo(p, { seconds, longEdge }, onProgress, isCancelled) {
+  const img = await loadImage(p.originalUrl && !p.raw ? p.originalUrl : p.large);
+  const edit = ensureEdit(p.id);
+  const base = cropSource(img, normCrop(edit.crop));
+  const scale = Math.min(1, longEdge / Math.max(base.width, base.height));
+  const vw = Math.max(2, Math.round((base.width * scale) / 2) * 2);
+  const vh = Math.max(2, Math.round((base.height * scale) / 2) * 2);
+  const fps = 30;
+  const bitrate = Math.min(18_000_000, Math.max(2_000_000, Math.round(vw * vh * fps * 0.09)));
+  const codec = await pickVideoCodec(vw, vh, bitrate, fps);
+  if (!codec) throw Object.assign(new Error(t('video.noCodec')), { code: 'NOCODEC' });
+
+  const gl = toGL(edit);
+  const after = Renderer.renderTo(base, gl, vw, vh);
+  const before = Renderer.renderTo(base, gl, vw, vh, true);
+  const comp = document.createElement('canvas');
+  comp.width = vw;
+  comp.height = vh;
+  const ctx = comp.getContext('2d', { alpha: false });
+
+  const frames = Math.round(seconds * fps);
+  const chunks = [];
+  let encErr = null;
+  const encoder = new VideoEncoder({
+    output: (chunk) => {
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      chunks.push({ ts: chunk.timestamp, key: chunk.type === 'key', data });
+    },
+    error: (e) => { encErr = e; },
+  });
+  encoder.configure({ codec, width: vw, height: vh, bitrate, framerate: fps });
+  const tagBefore = t('editor.beforeTag');
+  const tagAfter = t('editor.afterTag');
+  let lastKey = -Infinity;
+  let cancelled = false;
+  try {
+    for (let i = 0; i < frames; i += 1) {
+      if (isCancelled?.()) { cancelled = true; break; }
+      if (encErr) throw encErr;
+      const tSec = i / fps;
+      drawBAFrame(ctx, before, after, vw, vh, wipeAt(tSec, seconds), tagBefore, tagAfter);
+      const frame = new VideoFrame(comp, {
+        timestamp: Math.round((i * 1e6) / fps),
+        duration: Math.round(1e6 / fps),
+      });
+      const key = i - lastKey >= fps * 2;
+      if (key) lastKey = i;
+      encoder.encode(frame, { keyFrame: key });
+      frame.close();
+      onProgress?.(i + 1, frames);
+      if (encoder.encodeQueueSize > 12) {
+        while (encoder.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 8));
+      } else {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+    if (!cancelled) await encoder.flush();
+  } finally {
+    if (encoder.state === 'configured') encoder.close();
+    after.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+    before.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+  if (cancelled) return null;
+  if (encErr) throw encErr;
+
+  const clusters = [];
+  let cur = null;
+  for (const c of chunks) {
+    const ms = Math.round(c.ts / 1000);
+    if (!cur || (c.key && ms > cur.time) || ms - cur.time > 30000) {
+      cur = { time: ms, frames: [] };
+      clusters.push(cur);
+    }
+    cur.frames.push({ rel: ms - cur.time, key: c.key, data: c.data });
+  }
+  const blob = muxWebm({ width: vw, height: vh, codec, fps, durationMs: Math.round((frames / fps) * 1000), clusters });
+  return { blob, width: vw, height: vh, codec, seconds };
+}
+
+function openVideoExport() {
+  if (!state.current) return;
+  const p = photoById(state.current);
+  if (!p) return;
+  const hasCodec = typeof VideoEncoder === 'function' && typeof VideoFrame === 'function';
+  openModal(`<h3>${t('video.title')}</h3>
+    <div class="mrow"><label>${t('video.length')}</label><select id="v-len">
+      <option value="4">${t('video.secs', { n: 4 })}</option>
+      <option value="6" selected>${t('video.secs', { n: 6 })}</option>
+      <option value="8">${t('video.secs', { n: 8 })}</option>
+      <option value="10">${t('video.secs', { n: 10 })}</option>
+    </select></div>
+    <div class="mrow"><label>${t('video.size')}</label><select id="v-size">
+      <option value="720">${t('video.longEdge', { n: 720 })}</option>
+      <option value="1080" selected>${t('video.longEdge', { n: 1080 })}</option>
+    </select></div>
+    <p class="mnote">${t('video.fps')}</p>
+    <p class="mnote">${t('video.noteRender')}</p>
+    <p class="mnote">${t('video.noteFormat')}</p>
+    <p class="mnote">${t('video.noteCompat')}</p>
+    <p class="mnote">${t('video.noteNoUpscale')}</p>
+    ${hasCodec ? '' : `<p class="mnote warn">${t('video.noCodec')}</p>`}
+    <div class="vprog" id="v-prog" hidden><div class="vbar"><i id="v-bar"></i></div><span id="v-progtxt"></span></div>
+    <div class="mrow">
+      <button class="tbtn primary" id="v-go" ${hasCodec ? '' : 'disabled'}>${t('video.go')}</button>
+      <button class="tbtn" id="v-cancel" hidden>${t('video.cancel')}</button>
+      <button class="tbtn" id="v-close">${t('video.close')}</button>
+    </div>`);
+  let cancelFlag = false;
+  $('#v-close').onclick = () => closeModal();
+  $('#v-cancel').onclick = () => { cancelFlag = true; };
+  $('#v-go').onclick = async () => {
+    const go = $('#v-go');
+    const prog = $('#v-prog');
+    const bar = $('#v-bar');
+    const txt = $('#v-progtxt');
+    const cancelBtn = $('#v-cancel');
+    const closeBtn = $('#v-close');
+    go.disabled = true;
+    cancelBtn.hidden = false;
+    closeBtn.disabled = true;
+    prog.hidden = false;
+    bar.style.width = '0%';
+    txt.textContent = t('video.preparing');
+    try {
+      const out = await encodeBeforeAfterVideo(p, {
+        seconds: +$('#v-len').value,
+        longEdge: +$('#v-size').value,
+      }, (i, n) => {
+        bar.style.width = `${((i / n) * 100).toFixed(1)}%`;
+        txt.textContent = t('video.rendering', { i, n });
+      }, () => cancelFlag);
+      if (!out) {
+        toast(t('video.cancelled'));
+        closeModal();
+        return;
+      }
+      const mb = (out.blob.size / 1048576).toFixed(1);
+      downloadBlob(out.blob, `${baseFileName(p)}_before-after.webm`);
+      toast(t('video.exported', { w: out.width, h: out.height, mb }));
+      closeModal();
+    } catch (err) {
+      console.error(err);
+      txt.textContent = '';
+      prog.hidden = true;
+      toast(err?.code === 'NOCODEC' ? t('video.noCodec') : t('video.failed', { msg: err?.message || err }));
+      go.disabled = false;
+      cancelBtn.hidden = true;
+      closeBtn.disabled = false;
+    }
+  };
+}
+
 /* ---------------------------------------------------------------- imports */
 function hydrateLocal(rec) {
   const preview = URL.createObjectURL(rec.preview);
@@ -3354,6 +3688,7 @@ function bindEvents() {
   });
 
   els.export.addEventListener('click', exportPhoto);
+  els.exportVideo.addEventListener('click', openVideoExport);
 
   new ResizeObserver(() => scheduleRender()).observe(els.stage);
 
