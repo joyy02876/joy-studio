@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=28';
-import { createSlider } from './sliders.js?v=28';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=28';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=28';
+import { Renderer } from './gl.js?v=29';
+import { createSlider } from './sliders.js?v=29';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=29';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=29';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=28';
-import { createWheel } from './wheels.js?v=28';
+} from './library.js?v=29';
+import { createWheel } from './wheels.js?v=29';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
