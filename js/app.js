@@ -2,7 +2,12 @@ import { Renderer } from './gl.js';
 import { createSlider } from './sliders.js';
 import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js';
 import { t, getLang, setLang, applyI18n } from './i18n.js';
-import { listLocal, putLocal, importFile, isSupported } from './library.js';
+const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
+import {
+  listLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
+  getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
+  ensurePermission, permissionState, verifyCopy, storageEstimate,
+} from './library.js';
 import { createWheel } from './wheels.js';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
@@ -136,8 +141,19 @@ const els = {
   reset: $('#btn-reset'),
   export: $('#btn-export'),
   toast: $('#toast'),
+  libTab: document.querySelector('[data-tab="library"]'),
   cullTab: document.querySelector('[data-tab="cull"]'),
   editTab: document.querySelector('[data-tab="edit"]'),
+  viewLibrary: $('#view-library'),
+  libCrumbs: $('#lib-crumbs'),
+  libGrid: $('#lib-grid'),
+  libIntro: $('#lib-intro'),
+  libSearch: $('#lib-search'),
+  libSort: $('#lib-sort'),
+  libCache: $('#lib-cache'),
+  libNew: $('#lib-new'),
+  libImport: $('#lib-import'),
+  finalizeBtn: $('#btn-finalize'),
   viewer: $('#viewer'),
   vInfo: $('#v-info'),
   vBack: $('#v-back'),
@@ -187,11 +203,40 @@ let folderInput = null;
 
 const edits = readStore('joy.edits.v1', {});
 const importedPresets = readStore('joy.presets.v1', []);
+const LIBMAP_KEY = 'joy.libmap.v1';
+const libmap = readStore(LIBMAP_KEY, {});
+
+const lib = {
+  folders: [],
+  loaded: false,
+  stack: [],
+  files: [],
+  subs: [],
+  search: '',
+  sort: 'name',
+  token: 0,
+  urls: [],
+  thumbs: new Map(),
+  covers: new Map(),
+  counts: new Map(),
+  coverPending: new Set(),
+  queue: [],
+  running: 0,
+  opening: false,
+};
+
+const finalize = {
+  busy: false,
+  abort: false,
+  dest: null,
+  destName: '',
+};
 
 let renderer = null;
 let currentImage = null;
 let renderQueued = false;
 let saveTimer = 0;
+let libSearchTimer = 0;
 const imageCache = new Map();
 let syncing = false;
 
@@ -939,6 +984,7 @@ function openModal(html) {
 }
 
 function closeModal() {
+  if (finalize.busy) return;
   els.modal.hidden = true;
   els.modalBox.innerHTML = '';
 }
@@ -1072,8 +1118,12 @@ function openSave() {
         jobs.push({ name: uniqueJobName(`${baseFileName(p)}_joy.jpg`, used), make: () => jpegFor(p) });
       }
       if (format !== 'jpeg') {
-        if (p.raw && p.rawBlob) jobs.push({ name: uniqueJobName(p.originalName || baseName(p), used), make: async () => p.rawBlob });
-        else skipped += 1;
+        if (p.raw && (p.rawBlob || p.handle)) {
+          jobs.push({
+            name: uniqueJobName(p.originalName || baseName(p), used),
+            make: async () => p.rawBlob || (await p.handle.getFile()),
+          });
+        } else skipped += 1;
       }
     }
     if (!jobs.length) { msg.textContent = t('toast.rawNone'); return; }
@@ -1111,6 +1161,937 @@ function openSave() {
     } finally {
       $('#s-go').disabled = false;
     }
+  };
+}
+
+/* ---------------------------------------------------------------- library */
+const FOLDER_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${i === 0 || v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+function fnv(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function saveLibmap() {
+  try { localStorage.setItem(LIBMAP_KEY, JSON.stringify(libmap)); } catch { /* ignore */ }
+}
+
+function splitName(name) {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? { stem: name.slice(0, dot), ext: name.slice(dot) } : { stem: name, ext: '' };
+}
+
+async function loadFoldersIntoLib() {
+  try {
+    lib.folders = await listFolders();
+  } catch {
+    lib.folders = [];
+  }
+  lib.loaded = true;
+  lib.folders.sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+}
+
+function clearLibUrls() {
+  for (const url of lib.urls) URL.revokeObjectURL(url);
+  lib.urls = [];
+}
+
+async function showLibrary() {
+  state.view = 'library';
+  els.viewCull.hidden = true;
+  els.viewEdit.hidden = true;
+  els.viewer.hidden = true;
+  els.viewLibrary.hidden = false;
+  setTabs('library');
+  document.title = t('title.library');
+  if (!lib.loaded) loadFoldersIntoLib().then(() => { if (state.view === 'library') renderLibrary(); });
+  renderLibrary();
+}
+
+function renderLibrary() {
+  if (state.view !== 'library') return;
+  lib.search = (els.libSearch.value || '').trim().toLowerCase();
+  els.libSort.value = lib.sort;
+  renderCrumbs();
+  if (lib.stack.length) renderFolder();
+  else renderRoot();
+  updateCacheLabel();
+}
+
+function renderCrumbs() {
+  const parts = [`<button data-crumb="-1">${esc(t('tab.library'))}</button>`];
+  lib.stack.forEach((entry, i) => {
+    parts.push('<span class="sep">›</span>');
+    parts.push(i === lib.stack.length - 1
+      ? `<span class="here">${esc(entry.name)}</span>`
+      : `<button data-crumb="${i}">${esc(entry.name)}</button>`);
+  });
+  els.libCrumbs.innerHTML = parts.join('');
+}
+
+function folderMeta(f) {
+  const count = lib.counts.get(f.id);
+  if (count == null) return '<span class="fperm">…</span>';
+  return `<span>${esc(tN('lib.photosN', count))}</span>`;
+}
+
+function folderCard(f) {
+  const cover = lib.covers.get(f.id);
+  return `<article class="fcard" data-fid="${f.id}">
+    <button class="fopen" data-open="${f.id}" aria-label="${esc(t('lib.open'))} ${esc(f.name)}">
+      <span class="fcover">${cover ? `<img src="${cover}" alt="" class="ready">` : FOLDER_SVG}</span>
+    </button>
+    <div class="frow">
+      <button class="fname" data-open="${f.id}" title="${esc(f.name)}">${esc(f.name)}</button>
+      <button class="fmenu" data-menu="${f.id}" aria-label="${esc(t('lib.more'))}">⋯</button>
+    </div>
+    <div class="fmeta">${folderMeta(f)}</div>
+  </article>`;
+}
+
+function renderRoot() {
+  const q = lib.search;
+  const list = lib.folders
+    .filter((f) => !q || String(f.name).toLowerCase().includes(q))
+    .sort(lib.sort === 'date'
+      ? (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
+      : (a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+  els.libIntro.innerHTML = `<h2>${esc(tN('lib.folders', lib.folders.length))}</h2>`;
+  if (!list.length) {
+    els.libGrid.innerHTML = `<div class="lib-empty">${q ? esc(t('lib.noMatch')) : esc(t('lib.empty'))}</div>`;
+    return;
+  }
+  els.libGrid.innerHTML = list.map(folderCard).join('');
+  for (const f of list) primeFolder(f);
+}
+
+async function primeFolder(f) {
+  if (!f.handle) return;
+  const state = await permissionState(f.handle, 'read');
+  if (state !== 'granted') {
+    const meta = els.libGrid.querySelector(`.fcard[data-fid="${f.id}"] .fmeta`);
+    if (meta) meta.innerHTML = `<span class="fperm">${esc(t('lib.reconnect'))}</span>`;
+    return;
+  }
+  let files = [];
+  try {
+    files = (await listDirectory(f.handle)).files;
+  } catch {
+    return;
+  }
+  lib.counts.set(f.id, files.length);
+  const meta = els.libGrid.querySelector(`.fcard[data-fid="${f.id}"] .fmeta`);
+  if (meta) meta.innerHTML = folderMeta(f);
+  if (!files.length || lib.covers.has(f.id)) return;
+  if (lib.coverPending.has(f.id)) return;
+  lib.coverPending.add(f.id);
+  try {
+    const blob = await thumbForHandle(files[0], `cover:${f.id}:${files[0].name}`);
+    const url = URL.createObjectURL(blob);
+    lib.covers.set(f.id, url);
+    const img = els.libGrid.querySelector(`.fcard[data-fid="${f.id}"] .fcover`);
+    if (img) img.innerHTML = `<img src="${url}" alt="" class="ready">`;
+  } catch {
+    /* no cover */
+  } finally {
+    lib.coverPending.delete(f.id);
+  }
+}
+
+function photoCard(entry, ext) {
+  const url = lib.thumbs.get(entry.name);
+  return `<article class="card lib-photo${url ? '' : ' busy'}" data-photo="${esc(entry.name)}" title="${esc(entry.name)}">
+    <div class="shot"><img alt="${esc(entry.name)}" ${url ? `src="${url}" class="ready"` : ''} decoding="async"></div>
+    <div class="card-info">
+      <div class="card-name"><span>${esc(entry.name)}</span></div>
+      <div class="card-meta">${esc(ext || 'photo')}</div>
+    </div>
+  </article>`;
+}
+
+function renderFolder() {
+  const cur = lib.stack[lib.stack.length - 1];
+  const q = lib.search;
+  const files = lib.files.filter((f) => !q || f.name.toLowerCase().includes(q));
+  const subs = lib.subs.filter((s) => !q || s.name.toLowerCase().includes(q));
+  els.libIntro.innerHTML = `<h2>${esc(cur.name)}</h2><span class="usage">${esc(tN('lib.photosN', lib.files.length))}</span>`;
+  const cards = [];
+  for (const sub of subs) {
+    cards.push(`<article class="fcard" data-sub="${esc(sub.name)}">
+      <button class="fopen" data-sub="${esc(sub.name)}" aria-label="${esc(t('lib.open'))} ${esc(sub.name)}">
+        <span class="fcover">${FOLDER_SVG}</span>
+      </button>
+      <div class="frow"><button class="fname" data-sub="${esc(sub.name)}">${esc(sub.name)}</button></div>
+      <div class="fmeta"><span>${esc(t('lib.folderShort'))}</span></div>
+    </article>`);
+  }
+  for (const f of files) {
+    const ext = (f.name.match(/\.([^.]+)$/) || [])[1] || '';
+    cards.push(photoCard(f, ext.toUpperCase()));
+  }
+  els.libGrid.innerHTML = cards.length
+    ? cards.join('')
+    : `<div class="lib-empty">${esc(q ? t('lib.emptyPhotoMatch') : t('lib.emptyFolder'))}</div>`;
+  observeThumbs();
+}
+
+let thumbObserver = null;
+
+function observeThumbs() {
+  thumbObserver?.disconnect();
+  thumbObserver = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      thumbObserver.unobserve(en.target);
+      queueThumb(en.target);
+    }
+  }, { root: els.libGrid, rootMargin: '360px' });
+  for (const img of els.libGrid.querySelectorAll('.lib-photo img')) thumbObserver.observe(img);
+}
+
+function queueThumb(img) {
+  const card = img.closest('.lib-photo');
+  const name = card?.dataset.photo;
+  const entry = lib.files.find((f) => f.name === name);
+  if (!entry) return;
+  lib.queue.push({ img, entry });
+  pumpThumbs();
+}
+
+async function thumbForHandle(handle, keyBase) {
+  const file = await handle.getFile();
+  const key = `${keyBase}|${file.size}|${file.lastModified}`;
+  const cached = await getCachedThumb(key);
+  if (cached) return cached;
+  const rec = await importFile(file, { keepOriginal: false });
+  await putCachedThumb(key, rec.thumb);
+  return rec.thumb;
+}
+
+async function pumpThumbs() {
+  if (lib.running >= 2) return;
+  const job = lib.queue.shift();
+  if (!job) return;
+  lib.running += 1;
+  const rootId = lib.stack[0]?.id || 'lib';
+  const rel = (lib.stack.length > 1 ? `${lib.stack.slice(1).map((s) => s.name).join('/')}/` : '') + job.entry.name;
+  try {
+    const blob = await thumbForHandle(job.entry.handle, `lib:${rootId}:${rel}`);
+    if (!job.img.isConnected) throw new Error('detached');
+    const url = URL.createObjectURL(blob);
+    lib.urls.push(url);
+    lib.thumbs.set(job.entry.name, url);
+    job.img.src = url;
+    job.img.classList.add('ready');
+    job.img.closest('.card')?.classList.remove('busy');
+  } catch {
+    job.img.closest('.card')?.classList.remove('busy');
+    job.img.closest('.card')?.classList.add('fail');
+  }
+  lib.running -= 1;
+  pumpThumbs();
+}
+
+async function enterFolder(handle, name, rootId) {
+  if (!(await ensurePermission(handle, 'read'))) {
+    toast(t('lib.needPerm'), 3200);
+    return;
+  }
+  clearLibUrls();
+  lib.queue = [];
+  lib.files = [];
+  lib.subs = [];
+  lib.thumbs.clear();
+  lib.stack = [{ id: rootId, name, handle }];
+  await loadFolderContents();
+}
+
+async function enterSub(handle) {
+  const root = lib.stack[0];
+  if (!root) return;
+  lib.queue = [];
+  lib.thumbs.clear();
+  lib.stack.push({ id: root.id, name: handle.name, handle });
+  await loadFolderContents();
+}
+
+async function loadFolderContents() {
+  const cur = lib.stack[lib.stack.length - 1];
+  if (!cur) return;
+  const token = ++lib.token;
+  els.libGrid.innerHTML = `<div class="lib-empty">…</div>`;
+  try {
+    const { files, subs } = await listDirectory(cur.handle);
+    if (token !== lib.token || state.view !== 'library') return;
+    lib.files = files.map((handle) => ({ handle, name: handle.name }));
+    lib.subs = subs;
+    renderFolder();
+  } catch (err) {
+    console.error(err);
+    if (token === lib.token) toast(t('lib.openFail'), 3200);
+  }
+}
+
+async function goCrumb(index) {
+  if (index < 0) {
+    clearLibUrls();
+    lib.queue = [];
+    lib.thumbs.clear();
+    lib.stack = [];
+    lib.files = [];
+    lib.subs = [];
+    renderLibrary();
+    return;
+  }
+  if (index >= lib.stack.length - 1) return;
+  lib.stack = lib.stack.slice(0, index + 1);
+  clearLibUrls();
+  lib.queue = [];
+  lib.thumbs.clear();
+  await loadFolderContents();
+}
+
+async function openRegisteredFolder(id) {
+  const f = lib.folders.find((x) => x.id === id);
+  if (!f) return;
+  await enterFolder(f.handle, f.name, f.id);
+}
+
+async function applySidecarEdit(dir, fileName, id) {
+  if (edits[id]) return;
+  const sc = await findSidecar(dir, fileName);
+  if (!sc) return;
+  try {
+    const text = await (await sc.handle.getFile()).text();
+    const parsed = parsePresetXmp(text, fileName);
+    if (parsed.matched) {
+      edits[id] = normalizeEdit(parsed.adj);
+      saveStore();
+    }
+  } catch { /* sidecar unreadable */ }
+}
+
+async function openLibraryPhoto(entry) {
+  if (lib.opening) return;
+  const root = lib.stack[0];
+  if (!root) return;
+  lib.opening = true;
+  const dir = lib.stack[lib.stack.length - 1].handle;
+  if (!(await ensurePermission(dir, 'read'))) {
+    toast(t('lib.needPerm'), 3200);
+    lib.opening = false;
+    return;
+  }
+  const rel = `${lib.stack.slice(1).map((s) => s.name).join('/')}${lib.stack.length > 1 ? '/' : ''}${entry.name}`;
+  const id = `lib_${root.id}_${fnv(rel)}`;
+  try {
+    if (photoById(id)) {
+      openPhoto(id);
+      return;
+    }
+    toast(t('lib.loading', { name: entry.name }), 9000);
+    const file = await entry.handle.getFile();
+    const rec = await importFile(file, { keepOriginal: false, handle: entry.handle, dir, path: rel });
+    rec.meta.id = id;
+    rec.meta.file = rel;
+    rec.meta.project = false;
+    rec.meta.srcName = root.name;
+    const p = hydrateLocal(rec);
+    p.handle = entry.handle;
+    p.dir = dir;
+    p.size = file.size;
+    photos.push(p);
+    resort();
+    await applySidecarEdit(dir, entry.name, id);
+    libmap[id] = { fid: root.id, path: rel };
+    saveLibmap();
+    buildFilmstrip();
+    updateStatus();
+    openPhoto(id);
+  } catch (err) {
+    console.error(err);
+    toast(t('lib.photoFail'), 3200);
+  } finally {
+    lib.opening = false;
+  }
+}
+
+async function resolveLibraryPhoto(id) {
+  const map = libmap[id];
+  if (!map) return null;
+  if (!lib.loaded) await loadFoldersIntoLib();
+  const root = lib.folders.find((f) => f.id === map.fid);
+  if (!root || (await permissionState(root.handle, 'read')) !== 'granted') return null;
+  try {
+    const segs = map.path.split('/');
+    let dir = root.handle;
+    for (const seg of segs.slice(0, -1)) dir = await dir.getDirectoryHandle(seg);
+    const handle = await dir.getFileHandle(segs[segs.length - 1]);
+    const file = await handle.getFile();
+    const rec = await importFile(file, { keepOriginal: false, handle, dir, path: map.path });
+    rec.meta.id = id;
+    rec.meta.file = map.path;
+    rec.meta.project = false;
+    rec.meta.srcName = root.name;
+    const p = hydrateLocal(rec);
+    p.handle = handle;
+    p.dir = dir;
+    p.size = file.size;
+    await applySidecarEdit(dir, file.name, id);
+    return p;
+  } catch (err) {
+    console.warn('Could not reopen library photo', err);
+    return null;
+  }
+}
+
+async function registerLibraryFolder(handle, name) {
+  let rec = lib.folders.find((f) => f.name === name);
+  if (rec && rec.handle?.isSameEntry) {
+    try {
+      if (!(await rec.handle.isSameEntry(handle))) rec = null;
+    } catch {
+      rec = null;
+    }
+  }
+  if (!rec) {
+    rec = { id: `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`, name, handle, addedAt: Date.now() };
+    lib.folders.push(rec);
+  } else {
+    rec.handle = handle;
+    rec.addedAt = Date.now();
+  }
+  try {
+    await putFolder({ id: rec.id, name: rec.name, handle: rec.handle, addedAt: rec.addedAt });
+  } catch (err) {
+    console.warn('Folder registration not stored', err);
+  }
+  lib.loaded = true;
+  lib.folders.sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+  lib.counts.delete(rec.id);
+  if (lib.covers.has(rec.id)) {
+    URL.revokeObjectURL(lib.covers.get(rec.id));
+    lib.covers.delete(rec.id);
+  }
+  lib.coverPending.delete(rec.id);
+  return rec;
+}
+
+async function importFolderToLibrary() {
+  if (!canUseFs()) {
+    toast(t('lib.unsupported'), 4200);
+    return;
+  }
+  let handle = null;
+  try {
+    handle = await window.showDirectoryPicker({ id: 'joy-library', mode: 'read' });
+  } catch (err) {
+    if (err?.name !== 'AbortError') console.warn(err);
+    return;
+  }
+  if (!(await ensurePermission(handle, 'read'))) {
+    toast(t('lib.denied'), 3000);
+    return;
+  }
+  const rec = await registerLibraryFolder(handle, handle.name || 'Folder');
+  toast(t('lib.added', { name: rec.name }), 2400);
+  lib.stack = [];
+  renderLibrary();
+}
+
+async function createLibraryFolder() {
+  if (!canUseFs()) {
+    toast(t('lib.unsupported'), 4200);
+    return;
+  }
+  let parent = null;
+  try {
+    parent = await window.showDirectoryPicker({ id: 'joy-newfolder', mode: 'readwrite' });
+  } catch (err) {
+    if (err?.name !== 'AbortError') toast(t('lib.createFail'), 3200);
+    return;
+  }
+  if (!(await ensurePermission(parent, 'readwrite'))) {
+    toast(t('lib.denied'), 3000);
+    return;
+  }
+  openModal(`<h3>${t('lib.newTitle')}</h3>
+    <p class="mnote">${t('lib.newNote')}</p>
+    <div class="fin-row"><input id="nf-name" class="fin-name" value="${esc(t('lib.newTitle'))}" spellcheck="false" aria-label="${t('lib.newTitle')}"></div>
+    <div class="fin-actions">
+      <button class="tbtn" id="nf-cancel">${t('lib.cancel')}</button>
+      <button class="tbtn primary" id="nf-go">${t('lib.new')}</button>
+    </div>`);
+  $('#nf-cancel').onclick = closeModal;
+  $('#nf-go').onclick = async () => {
+    const name = safeFolderName($('#nf-name').value);
+    if (!name) return;
+    try {
+      const handle = await parent.getDirectoryHandle(name, { create: true });
+      await registerLibraryFolder(handle, name);
+      closeModal();
+      toast(t('lib.created', { name }), 2400);
+      lib.stack = [];
+      renderLibrary();
+    } catch (err) {
+      console.error(err);
+      toast(t('lib.createFail'), 3200);
+    }
+  };
+}
+
+function openFolderMenu(id) {
+  const f = lib.folders.find((x) => x.id === id);
+  if (!f) return;
+  openModal(`<h3>${esc(f.name)}</h3>
+    <div class="mrow">
+      <button class="tbtn" id="fm-open">${t('lib.open')}</button>
+      <button class="tbtn" id="fm-rename">${t('lib.rename')}</button>
+      <button class="tbtn" id="fm-forget">${t('lib.forget')}</button>
+      <button class="tbtn" id="fm-cancel">${t('lib.cancel')}</button>
+    </div>`);
+  $('#fm-cancel').onclick = closeModal;
+  $('#fm-open').onclick = () => { closeModal(); openRegisteredFolder(id); };
+  $('#fm-rename').onclick = () => {
+    openModal(`<h3>${t('lib.rename')}</h3>
+      <p class="mnote">${t('lib.renameNote')}</p>
+      <div class="fin-row"><input id="fr-name" class="fin-name" value="${esc(f.name)}" spellcheck="false" aria-label="${t('lib.rename')}"></div>
+      <div class="fin-actions">
+        <button class="tbtn" id="fr-cancel">${t('lib.cancel')}</button>
+        <button class="tbtn primary" id="fr-go">${t('lib.renameGo')}</button>
+      </div>`);
+    $('#fr-cancel').onclick = closeModal;
+    $('#fr-go').onclick = async () => {
+      const name = $('#fr-name').value.trim().slice(0, 80);
+      if (!name) return;
+      f.name = name;
+      try { await putFolder({ id: f.id, name: f.name, handle: f.handle, addedAt: f.addedAt }); } catch { /* ignore */ }
+      closeModal();
+      lib.folders.sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+      renderLibrary();
+    };
+  };
+  $('#fm-forget').onclick = () => {
+    openModal(`<h3>${esc(f.name)}</h3>
+      <p class="mnote">${t('lib.forgetNote')}</p>
+      <div class="fin-actions">
+        <button class="tbtn" id="ff-cancel">${t('lib.cancel')}</button>
+        <button class="tbtn primary" id="ff-go">${t('lib.forgetGo')}</button>
+      </div>`);
+    $('#ff-cancel').onclick = closeModal;
+    $('#ff-go').onclick = async () => {
+      try { await removeFolderLocal(f.id); } catch { /* ignore */ }
+      lib.folders = lib.folders.filter((x) => x.id !== f.id);
+      lib.counts.delete(f.id);
+      if (lib.covers.has(f.id)) {
+        URL.revokeObjectURL(lib.covers.get(f.id));
+        lib.covers.delete(f.id);
+      }
+      closeModal();
+      toast(t('lib.forgot'), 2200);
+      renderLibrary();
+    };
+  };
+}
+
+async function updateCacheLabel() {
+  const est = await storageEstimate();
+  els.libCache.textContent = est.usage ? `${t('lib.cache')} · ${fmtBytes(est.usage)}` : t('lib.cache');
+}
+
+async function openCacheDialog() {
+  const est = await storageEstimate();
+  const imported = photos.filter((p) => p.local).length;
+  openModal(`<h3>${t('lib.cacheTitle')}</h3>
+    <p class="mnote">${t('lib.cacheNote')}</p>
+    <p class="mnote">${t('lib.usage', { size: fmtBytes(est.usage) })} · ${t('lib.importedN', { n: imported })}</p>
+    <div class="fin-actions">
+      <button class="tbtn" id="cc-cancel">${t('lib.cancel')}</button>
+      <button class="tbtn primary" id="cc-go" ${imported ? '' : 'disabled'}>${t('lib.clear')}</button>
+    </div>`);
+  $('#cc-cancel').onclick = closeModal;
+  $('#cc-go').onclick = async () => {
+    $('#cc-go').disabled = true;
+    await clearProjectCache();
+    closeModal();
+  };
+}
+
+async function clearProjectCache() {
+  for (const p of photos) {
+    if (!p.local) continue;
+    for (const url of [p.preview, p.thumb, p.large, p.originalUrl]) {
+      if (url) URL.revokeObjectURL(url);
+    }
+  }
+  photos = photos.filter((p) => !p.local);
+  cull.stages = [new Set()];
+  cull.round = 0;
+  cull.cursor = 0;
+  cull.pin = [];
+  cull.pinMode = false;
+  persistCull();
+  try {
+    await clearPhotos();
+    await clearThumbs();
+  } catch { /* disposable anyway */ }
+  clearLibUrls();
+  lib.queue = [];
+  lib.thumbs.clear();
+  lib.covers.clear();
+  lib.counts.clear();
+  lib.coverPending.clear();
+  resort();
+  renderStages();
+  renderGrid();
+  updateToolbar();
+  updateStatus();
+  buildFilmstrip();
+  updateEditTab();
+  updateCacheLabel();
+  toast(t('lib.cleared'), 2400);
+  if (state.view === 'edit' && !photoById(state.current)) location.hash = '#/cull';
+}
+
+/* --------------------------------------------------------------- finalize */
+async function openFinalize() {
+  if (finalize.busy) return;
+  const all = photos.filter((p) => p.handle && p.dir && p.originalName && !p.moved);
+  if (!all.length) {
+    openModal(`<h3>${t('fin.title')}</h3>
+      <p class="mnote">${t('fin.noProject')}</p>
+      <div class="fin-actions"><button class="tbtn" id="m-close">${t('fin.close')}</button></div>`);
+    $('#m-close').onclick = closeModal;
+    return;
+  }
+  if (!(await ensurePermission(all[0].dir, 'read'))) {
+    toast(t('lib.needPerm'), 3200);
+    return;
+  }
+  const pickedIds = new Set();
+  for (const stage of cull.stages) for (const id of stage) pickedIds.add(id);
+  const picked = all.filter((p) => pickedIds.has(p.id));
+  const rejected = all.filter((p) => !pickedIds.has(p.id));
+  finalize.abort = false;
+  finalize.dest = null;
+  const srcName = all.find((p) => p.srcName)?.srcName || 'Project';
+  finalize.destName = safeFolderName(`${srcName}_Selected`);
+  const pickedSize = picked.reduce((sum, p) => sum + (p.size || 0), 0);
+  const rejectedSize = rejected.reduce((sum, p) => sum + (p.size || 0), 0);
+  const unmovable = photos.filter((p) => p.local && !p.handle).length;
+  const canFs = canUseFs();
+  openModal(`<h3>${t('fin.title')}</h3>
+    <div class="fin-stats">
+      <div class="fin-stat"><b>${all.length}</b><span>${t('fin.imported')}</span></div>
+      <div class="fin-stat"><b>${picked.length}</b><span>${t('fin.picked')}</span></div>
+      <div class="fin-stat"><b>${rejected.length}</b><span>${t('fin.rejected')}</span></div>
+      <div class="fin-stat"><b>${esc(fmtBytes(rejectedSize))}</b><span>${t('fin.freed')}</span></div>
+    </div>
+    ${unmovable ? `<p class="mnote">${esc(t('fin.unmovable', { n: unmovable }))}</p>` : ''}
+    <div class="fin-sec">
+      <h4>${t('fin.dest')}<span>${esc(fmtBytes(pickedSize))} ${t('fin.retained')}</span></h4>
+      <div class="fin-row">
+        <input class="fin-name" id="f-name" value="${esc(finalize.destName)}" spellcheck="false" aria-label="${t('fin.destName')}">
+        <button class="tbtn" id="f-pick" ${canFs ? '' : 'disabled'}>${t('fin.destPick')}</button>
+      </div>
+      <p class="mnote" id="f-loc">${canFs ? t('fin.destNote') : t('lib.unsupported')}</p>
+    </div>
+    ${rejected.length ? `<div class="fin-sec">
+      <h4>${t('fin.rejects')}<span>${rejected.length} · ${esc(fmtBytes(rejectedSize))}</span></h4>
+      <label class="fin-opt"><input type="radio" name="f-mode" value="leave" checked> <span>${t('fin.leave')}</span></label>
+      <label class="fin-opt"><input type="radio" name="f-mode" value="delete"> <span>${t('fin.delete')}</span></label>
+      <div class="fin-danger" id="f-del" hidden>
+        <div id="f-del-warn"></div>
+        <input id="f-confirm" placeholder="${esc(t('fin.confirmPh'))}" autocomplete="off" spellcheck="false">
+      </div>
+    </div>` : ''}
+    <div class="fin-prog" id="f-prog" hidden>
+      <progress id="f-bar" max="1" value="0"></progress>
+      <div class="ptext"><span id="f-ptext"></span><span id="f-pcount"></span></div>
+    </div>
+    <div class="fin-actions">
+      <span class="mnote" style="margin:0 auto 0 0;max-width:250px">${t('fin.noteCrash')}</span>
+      <button class="tbtn" id="f-cancel">${t('fin.cancel')}</button>
+      <button class="tbtn primary" id="f-go" disabled>${t('fin.go')}</button>
+    </div>`);
+
+  const go = $('#f-go');
+  const confirmInput = $('#f-confirm');
+  const warn = $('#f-del-warn');
+  const modeNow = () => document.querySelector('input[name="f-mode"]:checked')?.value || 'leave';
+  const updateGo = () => {
+    const name = $('#f-name').value.trim();
+    const mode = modeNow();
+    const confirmed = mode === 'leave' || (confirmInput?.value || '') === 'DELETE';
+    go.disabled = !(canFs && finalize.dest && name && picked.length && confirmed);
+  };
+  $('#f-name').addEventListener('input', updateGo);
+  for (const radio of document.querySelectorAll('input[name="f-mode"]')) {
+    radio.addEventListener('change', () => {
+      const isDelete = modeNow() === 'delete';
+      $('#f-del').hidden = !isDelete;
+      if (isDelete && warn) {
+        warn.textContent = tN('fin.deleteWarn', rejected.length, {
+          size: fmtBytes(rejectedSize),
+          folder: srcName,
+        });
+      }
+      updateGo();
+    });
+  }
+  if (confirmInput) {
+    confirmInput.addEventListener('input', () => {
+      confirmInput.value = confirmInput.value.toUpperCase();
+      updateGo();
+    });
+  }
+  $('#f-pick').onclick = async () => {
+    try {
+      const parent = await window.showDirectoryPicker({
+        id: 'joy-finalize',
+        mode: 'readwrite',
+        startIn: all[0].dir,
+      });
+      if (!(await ensurePermission(parent, 'readwrite'))) {
+        toast(t('lib.denied'), 3000);
+        return;
+      }
+      finalize.dest = parent;
+      $('#f-loc').textContent = t('fin.destPicked', { name: parent.name });
+      updateGo();
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.error(err);
+        toast(t('fin.destMissing'), 3200);
+      }
+    }
+  };
+  $('#f-cancel').onclick = closeModal;
+  go.onclick = async () => {
+    if (finalize.busy) return;
+    const destName = safeFolderName($('#f-name').value);
+    if (!destName || !finalize.dest) return;
+    if (!picked.length) { toast(t('fin.noPicks'), 2800); return; }
+    const mode = modeNow();
+    if (mode === 'delete' && (confirmInput?.value || '') !== 'DELETE') {
+      toast(t('fin.needConfirm'), 3000);
+      return;
+    }
+    finalize.busy = true;
+    go.disabled = true;
+    $('#f-name').disabled = true;
+    $('#f-pick').disabled = true;
+    const cancelBtn = $('#f-cancel');
+    cancelBtn.textContent = t('fin.stop');
+    cancelBtn.onclick = () => {
+      finalize.abort = true;
+      cancelBtn.disabled = true;
+    };
+    $('#f-prog').hidden = false;
+    const bar = $('#f-bar');
+    const ptext = $('#f-ptext');
+    const pcount = $('#f-pcount');
+    const step = ({ phase, n, total, name }) => {
+      bar.max = total;
+      bar.value = n;
+      ptext.textContent = phase === 'delete' ? t('fin.deleting', { n, total }) : t('fin.working', { n, total });
+      pcount.textContent = name || '';
+    };
+    try {
+      const rec = await runFinalize(
+        { destParent: finalize.dest, destName, picked, rejected, mode, abort: () => finalize.abort },
+        step,
+      );
+      if (rec.delIds.length) {
+        const gone = new Set(rec.delIds);
+        for (const stage of cull.stages) for (const id of gone) stage.delete(id);
+        photos = photos.filter((p) => !gone.has(p.id));
+        persistCull();
+        resort();
+        renderStages();
+        renderGrid();
+        updateStatus();
+      }
+      renderFinalizeReport(rec, destName);
+      toast(t('fin.moved', { n: rec.ok, name: destName }), 3200);
+    } catch (err) {
+      console.error(err);
+      $('#f-prog').hidden = true;
+      toast(t('fin.fail', { msg: err?.message || String(err) }), 5000);
+    } finally {
+      finalize.busy = false;
+      finalize.abort = false;
+    }
+  };
+}
+
+async function chooseDestName(destDir, used, srcFile) {
+  const { stem, ext } = splitName(srcFile.name);
+  for (let n = 1; n <= 500; n++) {
+    const name = n === 1 ? srcFile.name : `${stem}-${n}${ext}`;
+    if (!used.has(name.toLowerCase())) {
+      used.add(name.toLowerCase());
+      return { name, resumed: false };
+    }
+    try {
+      const existing = await (await destDir.getFileHandle(name)).getFile();
+      if (existing.size === srcFile.size) return { name, resumed: true };
+    } catch { /* name free again */ }
+  }
+  throw new Error('duplicate names');
+}
+
+async function sidecarForPhoto(p, destDir, srcName, destName) {
+  const sc = await findSidecar(p.dir, srcName);
+  const sideName = `${destName.replace(/\.[^.]+$/, '')}.xmp`;
+  let blob = null;
+  if (sc) {
+    blob = await sc.handle.getFile();
+  } else {
+    const edit = edits[p.id];
+    if (edit && !sameEdit(edit, DEFAULTS)) {
+      blob = new Blob([buildPresetXmp(edit)], { type: 'application/rdf+xml' });
+    }
+  }
+  if (!blob) return { wrote: false, src: sc };
+  await writeFile(destDir, sideName, blob);
+  const copy = await (await destDir.getFileHandle(sideName)).getFile();
+  if (copy.size !== blob.size) throw new Error(t('fin.badVerify'));
+  return { wrote: true, src: sc };
+}
+
+async function runFinalize(cfg, onStep) {
+  const destDir = await cfg.destParent.getDirectoryHandle(cfg.destName, { create: true });
+  const used = new Set();
+  for await (const name of destDir.keys()) used.add(name.toLowerCase());
+  const res = {
+    ok: 0, failed: [], renamed: [], resumed: 0, srcKept: [], skipped: 0,
+    deleted: 0, delFailed: [], delIds: [], sidecars: 0, folder: null,
+    destName: cfg.destName, aborted: false,
+  };
+  let done = 0;
+  for (const p of cfg.picked) {
+    if (cfg.abort()) {
+      res.skipped = cfg.picked.length - done;
+      break;
+    }
+    done += 1;
+    const srcName = p.originalName || baseName(p);
+    onStep({ phase: 'copy', n: done, total: cfg.picked.length, name: srcName });
+    try {
+      const srcFile = await p.handle.getFile();
+      const choice = await chooseDestName(destDir, used, srcFile);
+      if (choice.resumed) {
+        const copy = await (await destDir.getFileHandle(choice.name)).getFile();
+        if (!(await verifyCopy(srcFile, copy))) throw new Error(t('fin.badVerify'));
+        res.resumed += 1;
+      } else {
+        const out = await destDir.getFileHandle(choice.name, { create: true });
+        const writable = await out.createWritable();
+        await srcFile.stream().pipeTo(writable);
+        const copy = await out.getFile();
+        if (!(await verifyCopy(srcFile, copy))) {
+          try { await destDir.removeEntry(choice.name); } catch { /* best effort */ }
+          throw new Error(t('fin.badVerify'));
+        }
+      }
+      const side = await sidecarForPhoto(p, destDir, srcName, choice.name);
+      if (side.wrote) res.sidecars += 1;
+      let removed = true;
+      try {
+        await p.dir.removeEntry(srcName);
+      } catch (err) {
+        console.warn('Source not removed', srcName, err);
+        removed = false;
+      }
+      if (!removed) res.srcKept.push(choice.name);
+      if (removed && side.src) {
+        try { await p.dir.removeEntry(side.src.name); } catch { /* leave the sidecar */ }
+      }
+      if (choice.name !== srcName) res.renamed.push(`${srcName} → ${choice.name}`);
+      res.ok += 1;
+      p.moved = true;
+      p.originalName = choice.name;
+      p.file = choice.name;
+      p.title = choice.name.replace(/\.[^.]+$/, '');
+      p.dir = destDir;
+      try { p.handle = await destDir.getFileHandle(choice.name); } catch { /* keep old handle */ }
+    } catch (err) {
+      console.warn('Finalize failed', srcName, err);
+      res.failed.push({ name: srcName, msg: err?.message || String(err) });
+    }
+  }
+  if (cfg.mode === 'delete' && cfg.rejected.length && !cfg.abort()) {
+    let n = 0;
+    for (const p of cfg.rejected) {
+      if (cfg.abort()) break;
+      n += 1;
+      const srcName = p.originalName || baseName(p);
+      onStep({ phase: 'delete', n, total: cfg.rejected.length, name: srcName });
+      try {
+        const sc = await findSidecar(p.dir, srcName);
+        await p.dir.removeEntry(srcName);
+        if (sc) { try { await p.dir.removeEntry(sc.name); } catch { /* leave it */ } }
+        res.deleted += 1;
+        res.delIds.push(p.id);
+      } catch (err) {
+        res.delFailed.push({ name: srcName, msg: err?.message || String(err) });
+      }
+    }
+  }
+  res.aborted = cfg.abort();
+  res.folder = await registerLibraryFolder(destDir, cfg.destName);
+  return res;
+}
+
+function renderFinalizeReport(res, destName) {
+  const fails = [...res.failed, ...res.delFailed];
+  const lines = [];
+  lines.push(`<div class="fin-stat"><b>${res.ok}</b><span>${t('fin.picked')}</span></div>`);
+  lines.push(`<div class="fin-stat"><b>${res.failed.length}</b><span>${t('fin.shortFail')}</span></div>`);
+  lines.push(`<div class="fin-stat"><b>${res.deleted}</b><span>${t('fin.shortDeleted')}</span></div>`);
+  lines.push(`<div class="fin-stat"><b>${res.renamed.length}</b><span>${t('fin.shortRenamed')}</span></div>`);
+  const notes = [];
+  if (res.resumed) notes.push(tN('fin.resumed', res.resumed));
+  if (res.renamed.length) notes.push(tN('fin.renamed', res.renamed.length));
+  if (res.srcKept.length) notes.push(tN('fin.srcKept', res.srcKept.length));
+  if (res.deleted) notes.push(tN('fin.deleted', res.deleted));
+  if (res.sidecars) notes.push(t('fin.sidecars'));
+  if (res.aborted) notes.push(t('fin.stopped') || '');
+  const failList = fails.length
+    ? `<div class="fin-report"><h4>${t('fin.failList')}</h4><ul>${fails.slice(0, 30).map((f) =>
+      `<li class="bad">${esc(f.name)} — ${esc(f.msg)}</li>`).join('')}</ul>${fails.length > 30 ? `<p class="fin-more">+${fails.length - 30}</p>` : ''}</div>`
+    : '';
+  openModal(`<h3>${t('fin.done')}</h3>
+    <p class="mnote">${esc(t('fin.report', { ok: res.ok, fail: res.failed.length, skip: res.skipped }))} · “${esc(destName)}”</p>
+    <div class="fin-stats">${lines.join('')}</div>
+    ${notes.filter(Boolean).map((n) => `<p class="mnote">${esc(n)}</p>`).join('')}
+    ${failList}
+    <div class="fin-actions">
+      <button class="tbtn" id="fr-close">${t('fin.close')}</button>
+      <button class="tbtn primary" id="fr-open">${t('fin.openLib')}</button>
+    </div>`);
+  $('#fr-close').onclick = closeModal;
+  $('#fr-open').onclick = () => {
+    closeModal();
+    const fid = res.folder?.id;
+    lib.stack = [];
+    location.hash = '#/library';
+    showLibrary();
+    if (fid) openRegisteredFolder(fid);
   };
 }
 
@@ -1518,6 +2499,7 @@ function updateEditTab() {
 }
 
 function setTabs(view) {
+  els.libTab.classList.toggle('active', view === 'library');
   els.cullTab.classList.toggle('active', view === 'cull');
   els.editTab.classList.toggle('active', view === 'edit');
   updateEditTab();
@@ -1533,6 +2515,7 @@ async function enterEdit(id) {
   cull.zoom = false;
   els.viewer.hidden = true;
   els.viewCull.hidden = true;
+  els.viewLibrary.hidden = true;
   els.viewEdit.hidden = false;
   setTabs('edit');
   updateMeta(p);
@@ -1556,6 +2539,7 @@ function showCull() {
   state.view = 'cull';
   els.viewCull.hidden = false;
   els.viewEdit.hidden = true;
+  els.viewLibrary.hidden = true;
   setTabs('cull');
   renderStages();
   renderGrid();
@@ -1615,10 +2599,11 @@ function hydrateLocal(rec) {
     preview,
     thumb: URL.createObjectURL(rec.thumb),
     large: preview,
-    originalUrl: URL.createObjectURL(rec.original),
-    rawBlob: rec.raw ? rec.original : null,
+    originalUrl: rec.original ? URL.createObjectURL(rec.original) : null,
+    rawBlob: rec.raw && rec.original ? rec.original : null,
     originalName: rec.originalName,
     raw: !!rec.raw,
+    size: rec.size || rec.meta?.size || 0,
     local: true,
   };
 }
@@ -1657,6 +2642,10 @@ async function importFiles(fileList) {
     toast(t('toast.noFiles'), 3200);
     return;
   }
+  afterImport(newIds, added, skipped, notStored);
+}
+
+function afterImport(newIds, added, skipped, notStored) {
   resort();
   if (state.view === 'cull') {
     cull.round = 0;
@@ -1672,10 +2661,74 @@ async function importFiles(fileList) {
   buildFilmstrip();
   updateEditTab();
   updateStatus();
-  let message = skipped ? t('toast.importedSkip', { n: added, skipped }) : t('toast.imported', { n: added });
+  let message = skipped ? t('toast.importedSkip', { n: added, skipped }) : tN('toast.imported', added);
   if (notStored) message += ` ${t('toast.notStored', { n: notStored })}`;
   toast(message, 3600);
   computeSharpness();
+}
+
+async function importProjectFolder() {
+  if (!canUseFs()) {
+    folderInput?.click();
+    return;
+  }
+  let root = null;
+  try {
+    root = await window.showDirectoryPicker({ id: 'joy-project', mode: 'read' });
+  } catch (err) {
+    if (err?.name !== 'AbortError') console.warn('Folder picker failed', err);
+    return;
+  }
+  if (!(await ensurePermission(root, 'read'))) {
+    toast(t('lib.denied'), 3000);
+    return;
+  }
+  toast(t('lib.scanning'), 12000);
+  let items = [];
+  try {
+    items = await walkProject(root);
+  } catch (err) {
+    console.error(err);
+    toast(t('lib.openFail'), 3200);
+    return;
+  }
+  if (!items.length) {
+    toast(t('toast.noFiles'), 3200);
+    return;
+  }
+  toast(t('toast.importing', { n: items.length }), 12000);
+  let added = 0;
+  let skipped = 0;
+  const newIds = new Set();
+  for (const item of items) {
+    try {
+      const rec = await importFile(item.file, {
+        keepOriginal: false,
+        handle: item.handle,
+        dir: item.dir,
+        path: item.path,
+        project: true,
+        srcName: root.name,
+      });
+      try {
+        await putLocal(rec);
+      } catch (err) {
+        console.warn('Import kept in memory only', err);
+      }
+      const p = hydrateLocal(rec);
+      photos.push(p);
+      newIds.add(p.id);
+      added += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  if (!added) {
+    toast(t('toast.noFiles'), 3200);
+    return;
+  }
+  toast(t('lib.projectAdded', { name: root.name }), 2400);
+  afterImport(newIds, added, skipped, 0);
 }
 
 function setupImportInputs() {
@@ -1716,7 +2769,10 @@ function refreshLanguage() {
     const p = photoById(state.current);
     if (p) updateMeta(p);
   }
-  if (state.view === 'cull') {
+  if (state.view === 'library') {
+    renderLibrary();
+    document.title = t('title.library');
+  } else if (state.view === 'cull') {
     if (cull.view === 'viewer') renderViewer();
     else renderGrid();
     updateToolbar();
@@ -1791,11 +2847,48 @@ function bindEvents() {
   els.save.addEventListener('click', openSave);
   els.help.addEventListener('click', openHelp);
   els.addFiles.addEventListener('click', () => fileInput?.click());
-  els.addFolder.addEventListener('click', () => folderInput?.click());
+  els.addFolder.addEventListener('click', () => {
+    if (canUseFs()) importProjectFolder();
+    else folderInput?.click();
+  });
+  els.finalizeBtn.addEventListener('click', openFinalize);
   els.lang.addEventListener('click', () => {
     setLang(getLang() === 'fr' ? 'en' : 'fr');
     refreshLanguage();
     toast(t('toast.lang'));
+  });
+
+  els.libImport.addEventListener('click', importFolderToLibrary);
+  els.libNew.addEventListener('click', createLibraryFolder);
+  els.libCache.addEventListener('click', openCacheDialog);
+  els.libSearch.addEventListener('input', () => {
+    clearTimeout(libSearchTimer);
+    libSearchTimer = window.setTimeout(renderLibrary, 140);
+  });
+  els.libSort.addEventListener('change', () => {
+    lib.sort = els.libSort.value;
+    renderLibrary();
+  });
+  els.libCrumbs.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-crumb]');
+    if (btn) goCrumb(+btn.dataset.crumb);
+  });
+  els.libGrid.addEventListener('click', (e) => {
+    const menu = e.target.closest('[data-menu]');
+    if (menu) { openFolderMenu(menu.dataset.menu); return; }
+    const open = e.target.closest('[data-open]');
+    if (open) { openRegisteredFolder(open.dataset.open); return; }
+    const sub = e.target.closest('[data-sub]');
+    if (sub) {
+      const handle = lib.subs.find((s) => s.name === sub.dataset.sub);
+      if (handle) enterSub(handle);
+      return;
+    }
+    const photo = e.target.closest('.lib-photo');
+    if (photo) {
+      const entry = lib.files.find((f) => f.name === photo.dataset.photo);
+      if (entry) openLibraryPhoto(entry);
+    }
   });
 
   els.grid.addEventListener('click', (e) => {
@@ -2031,10 +3124,34 @@ function viewerKey(e, list) {
 /* ---------------------------------------------------------------- routing */
 function route() {
   const hash = location.hash || '#/cull';
-  const match = hash.match(/^#\/edit\/([\w-]+)/);
-  if (match && photoById(match[1])) {
-    enterEdit(match[1]);
+  if (hash.startsWith('#/library')) {
+    els.viewer.hidden = true;
+    showLibrary();
     return;
+  }
+  const match = hash.match(/^#\/edit\/([\w-]+)/);
+  if (match) {
+    const id = match[1];
+    if (photoById(id)) {
+      enterEdit(id);
+      return;
+    }
+    if (libmap[id]) {
+      resolveLibraryPhoto(id).then((p) => {
+        if (!p) {
+          toast(t('lib.photoFail'), 3200);
+          history.replaceState(null, '', '#/library');
+          showLibrary();
+          return;
+        }
+        photos.push(p);
+        resort();
+        buildFilmstrip();
+        updateStatus();
+        if (location.hash === hash) enterEdit(p.id);
+      });
+      return;
+    }
   }
   if (hash.startsWith('#/edit')) {
     const target = state.current || state.selected || photos[0]?.id;
@@ -2069,6 +3186,7 @@ async function init() {
   } catch (err) {
     console.warn('Library unavailable', err);
   }
+  await loadFoldersIntoLib();
   resort();
   loadCullState();
   buildPanel();
