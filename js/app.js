@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=38';
-import { createSlider } from './sliders.js?v=38';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=38';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=38';
+import { Renderer } from './gl.js?v=39';
+import { createSlider } from './sliders.js?v=39';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=39';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=39';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
-  listLocal, getLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
+  listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=38';
-import { createWheel } from './wheels.js?v=38';
+} from './library.js?v=39';
+import { createWheel } from './wheels.js?v=39';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -395,8 +395,6 @@ const cull = {
 
 let photos = [];
 let sorted = [];
-const hiddenSamples = new Set(readStore('joy.hidden.v1', []));
-let sampleIds = new Set();
 const sliderEls = new Map();
 const sliderExtras = [];
 let bwInput = null;
@@ -599,9 +597,11 @@ function loadImage(src) {
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Image failed: ${src}`));
+    img.onerror = () => reject(new Error(`Image failed to load (${src.startsWith('blob:') ? 'blob URL' : src.startsWith('data:') ? 'data URL' : src})`));
     img.src = src;
   });
+  // A rejected promise must not be cached, otherwise retrying can never succeed.
+  promise.catch(() => { if (imageCache.get(src) === promise) imageCache.delete(src); });
   imageCache.set(src, promise);
   return promise;
 }
@@ -1088,7 +1088,7 @@ async function computeSharpness() {
   for (const p of photos) {
     if (Number.isFinite(cached[p.id])) p.sharp = cached[p.id];
   }
-  await Promise.all(photos.filter((p) => p.sharp == null).map(async (p) => {
+  await Promise.all(photos.filter((p) => p.sharp == null && !p.failed).map(async (p) => {
     try {
       p.sharp = sharpnessOf(await loadImage(p.thumb));
       cached[p.id] = p.sharp;
@@ -1202,7 +1202,13 @@ function renderGrid() {
         <div class="card-meta">${cardMeta(p)}</div>
       </div>
     </article>`;
-  }).join('') || `<p class="grid-empty">${emptyText()}</p>`;
+  }).join('') || `<div class="grid-empty">
+    <p>${esc(emptyText())}</p>
+    ${photos.length ? '' : `<div class="empty-actions">
+      <button class="tbtn primary" data-empty-add="files">${esc(t('bar.addFiles'))}</button>
+      <button class="tbtn" data-empty-add="folder">${esc(t('bar.addFolder'))}</button>
+    </div>`}
+  </div>`;
   if (list[cull.cursor]) state.selected = list[cull.cursor].id;
   updateToolbar();
   updateEditTab();
@@ -1242,19 +1248,13 @@ async function removeFromCull(id, opts = {}) {
     delete edits[id];
     saveStore();
   }
-  for (const u of [p.thumb, p.originalUrl]) {
+  for (const u of [p.preview, p.thumb, p.originalUrl]) {
     if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
   }
   if (state.selected === id) state.selected = null;
   if (state.current === id) {
     state.current = null;
     currentImage = null;
-  }
-  if (sampleIds.has(id)) {
-    hiddenSamples.add(id);
-    try {
-      localStorage.setItem('joy.hidden.v1', JSON.stringify([...hiddenSamples]));
-    } catch { /* private mode */ }
   }
   removeLocal(id);
   persistCull();
@@ -2300,7 +2300,7 @@ function loosePhotoCard(p) {
     </div>
     <div class="card-info">
       <div class="card-name"><span>${esc(p.title || p.file)}</span></div>
-      <div class="card-meta">${esc(t('lib.individual'))}${p.size ? ` · ${esc(fmtBytes(p.size))}` : ''}</div>
+      <div class="card-meta">${p.failed ? esc(t('pfail.cardHint')) : `${esc(t('lib.individual'))}${p.size ? ` · ${esc(fmtBytes(p.size))}` : ''}`}</div>
     </div>
   </article>`;
 }
@@ -2381,10 +2381,14 @@ function keysForContext(key) {
 function photoContextMenu(key, x, y) {
   const keys = keysForContext(key);
   const isLoose = key.startsWith('p:');
+  const loose = isLoose ? photoById(key.slice(2)) : null;
   const items = [
     { label: t('lib.openDevelop'), run: () => ctxOpen(key) },
-    { label: t('lib.renamePhoto'), run: () => (isLoose ? renameLooseDialog(key.slice(2)) : openRenameFile(key.slice(2))) },
   ];
+  if (loose?.failed) items.push({ label: t('pfail.retry'), run: () => retryPreview(loose.id) });
+  items.push(
+    { label: t('lib.renamePhoto'), run: () => (isLoose ? renameLooseDialog(key.slice(2)) : openRenameFile(key.slice(2))) },
+  );
   if (lib.folders.length) items.push({ label: t('lib.moveTo'), run: () => moveSelected(keys) });
   items.push(
     { label: keys.length > 1 ? t('lib.exportN', { n: keys.length }) : t('lib.export'), run: () => exportSelected(keys) },
@@ -3064,7 +3068,7 @@ async function openLibraryPhoto(entry) {
     openPhoto(id);
   } catch (err) {
     console.error(err);
-    toast(t('lib.photoFail'), 3200);
+    toast(`${t('lib.photoFail')} ${pfailReason(err?.kind)}`, 4200);
   } finally {
     lib.opening = false;
   }
@@ -5052,9 +5056,11 @@ function syncPanel() {
 function updateMeta(p) {
   els.photoTitle.textContent = p.title;
   els.photoMeta.textContent = cardMeta(p);
-  els.stageInfo.textContent = p.local
-    ? `${p.width}×${p.height} · ${p.mpx} MP${p.raw ? ' · RAW' : ''}`
-    : t('stage.sample', { w: p.width, h: p.height, m: p.mpx });
+  els.stageInfo.textContent = p.failed
+    ? t('pfail.cardHint')
+    : p.local
+      ? `${p.width}×${p.height} · ${p.mpx} MP${p.raw ? ' · RAW' : ''}`
+      : t('stage.sample', { w: p.width, h: p.height, m: p.mpx });
 }
 
 function buildFilmstrip() {
@@ -5120,17 +5126,65 @@ async function enterEdit(id) {
   renderPresets();
   updateFilmstrip();
   document.title = `${t('title.edit')} — ${p.title}`;
+  if (p.failed) {
+    openPreviewIssue(p);
+    return;
+  }
+  let img;
   try {
-    const img = await loadImage(p.preview);
-    if (state.current !== id) return;
-    currentImage = img;
-    rendererImage = null;
-    croppedCache = { key: '', src: null };
+    img = await loadImage(p.preview);
+  } catch (err) {
+    console.error('Preview load failed', { file: p.file, size: p.size, src: String(p.preview).slice(0, 28) }, err);
+    openPreviewIssue(p, err);
+    return;
+  }
+  if (state.current !== id) return;
+  currentImage = img;
+  rendererImage = null;
+  croppedCache = { key: '', src: null };
+  try {
     draw();
   } catch (err) {
-    console.error(err);
-    toast(t('toast.previewFail'));
+    console.error('Develop render failed', err);
+    openRenderIssue(p, err);
   }
+}
+
+function previewIssueDetail(p, err) {
+  const kind = p.failed?.kind || 'load';
+  const bits = [
+    p.file,
+    p.size ? fmtBytes(p.size) : '',
+    p.width ? `${p.width}×${p.height}` : '',
+    err?.name ? `${err.name}: ${err.message || ''}` : (p.failed?.message || err?.message || ''),
+  ].filter(Boolean);
+  return { kind, detail: bits.join(' · ') };
+}
+
+function openPreviewIssue(p, err) {
+  const { kind, detail } = previewIssueDetail(p, err);
+  const canRebuild = !!(p.originalUrl || p.handle);
+  openModal(`<h3>${esc(t('pfail.title'))}</h3>
+    <p class="mnote">${esc(pfailReason(kind))}</p>
+    <p class="mnote pfail-detail">${esc(detail || '—')}</p>
+    <p class="mnote">${esc(canRebuild ? t('pfail.storedNote') : t('pfail.noOriginalShort'))}</p>
+    <div class="fin-actions">
+      <button class="tbtn" id="pfi-one-close">${t('pfail.close')}</button>
+      <button class="tbtn primary" id="pfi-one-retry">${t('pfail.retry')}</button>
+    </div>`);
+  $('#pfi-one-close').onclick = closeModal;
+  $('#pfi-one-retry').onclick = async () => {
+    closeModal();
+    await retryPreview(p.id);
+  };
+}
+
+function openRenderIssue(p, err) {
+  openModal(`<h3>${esc(t('gl.title'))}</h3>
+    <p class="mnote">${esc(t('gl.body'))}</p>
+    <p class="mnote pfail-detail">${esc(String(err?.message || err || ''))}</p>
+    <div class="fin-actions"><button class="tbtn primary" id="gl-close">${t('pfail.close')}</button></div>`);
+  $('#gl-close').onclick = closeModal;
 }
 
 function showCull() {
@@ -5163,6 +5217,10 @@ function stepPhoto(delta) {
 async function exportPhoto() {
   if (!state.current) return;
   const p = photoById(state.current);
+  if (p?.failed) {
+    openPreviewIssue(p);
+    return;
+  }
   els.export.disabled = true;
   els.export.textContent = t('editor.exporting');
   try {
@@ -5618,6 +5676,10 @@ async function openVideoExport() {
   if (!state.current) return;
   const p = photoById(state.current);
   if (!p) return;
+  if (p.failed) {
+    openPreviewIssue(p);
+    return;
+  }
   const hasWebCodecs = typeof VideoEncoder === 'function' && typeof VideoFrame === 'function';
   const mp4Codec = hasWebCodecs ? await pickVideoCodec('mp4', 1920, 1080, 8_000_000, 30) : null;
   const webmCodec = hasWebCodecs ? await pickVideoCodec('webm', 1280, 720, 4_000_000, 30) : null;
@@ -5742,34 +5804,62 @@ async function openVideoExport() {
 }
 
 /* ---------------------------------------------------------------- imports */
+function previewPlaceholder(kind = 'decode') {
+  const tag = kind === 'heic' ? 'HEIC' : kind === 'no-preview' ? 'RAW' : kind === 'encode' ? 'MEM' : '!';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><rect width="480" height="320" fill="#17191d"/><g fill="none" stroke="#4a5160" stroke-width="3"><rect x="84" y="58" width="312" height="186" rx="14"/><path d="M84 208l78-64 62 46 74-68 82 66"/><circle cx="336" cy="96" r="16"/></g><text x="240" y="284" font-family="system-ui,sans-serif" font-size="17" fill="#8a93a2" text-anchor="middle">${tag}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 function hydrateLocal(rec) {
+  const base = {
+    ...rec.meta,
+    originalName: rec.originalName,
+    raw: !!rec.raw,
+    size: rec.size || rec.meta?.size || 0,
+    local: true,
+  };
+  if (!rec.preview || !rec.thumb) {
+    const placeholder = previewPlaceholder(rec.meta?.failed?.kind);
+    return {
+      ...base,
+      preview: placeholder,
+      thumb: placeholder,
+      large: placeholder,
+      originalUrl: rec.original ? URL.createObjectURL(rec.original) : null,
+      rawBlob: rec.raw && rec.original ? rec.original : null,
+      failed: rec.meta?.failed || { kind: 'decode', message: '' },
+    };
+  }
   const preview = URL.createObjectURL(rec.preview);
   return {
-    ...rec.meta,
+    ...base,
     preview,
     thumb: URL.createObjectURL(rec.thumb),
     large: preview,
     originalUrl: rec.original ? URL.createObjectURL(rec.original) : null,
     rawBlob: rec.raw && rec.original ? rec.original : null,
-    originalName: rec.originalName,
-    raw: !!rec.raw,
-    size: rec.size || rec.meta?.size || 0,
-    local: true,
   };
 }
 
 async function importFiles(fileList) {
   const all = [...fileList];
   if (!all.length) return;
-  const files = all.filter(isSupported);
+  const files = [];
+  const issues = [];
+  for (const file of all) {
+    if (isSupported(file)) files.push(file);
+    else issues.push({ name: file.name || '', kind: 'unsupported', stored: false });
+  }
   if (!files.length) {
     toast(t('toast.noFiles'), 3200);
+    if (issues.length) showImportIssues(issues);
     return;
   }
   toast(t('toast.importing', { n: files.length }), 8000);
   let added = 0;
-  let skipped = all.length - files.length;
+  let skipped = 0;
   let notStored = 0;
+  let pending = 0;
   const newIds = new Set();
   for (const file of files) {
     try {
@@ -5784,18 +5874,145 @@ async function importFiles(fileList) {
       photos.push(p);
       newIds.add(p.id);
       added += 1;
-    } catch {
-      skipped += 1;
+    } catch (err) {
+      // Never drop an import silently: keep a record (with its original when
+      // possible) so the preview can be rebuilt or the reason explained.
+      console.warn('Import needs attention', file.name, err);
+      let rec = null;
+      try { rec = failedImportRecord(file, err); } catch (e) { console.warn(e); }
+      if (!rec) {
+        skipped += 1;
+        issues.push({ name: file.name || '', kind: err?.kind || 'decode', stored: false });
+        continue;
+      }
+      try {
+        await putLocal(rec);
+      } catch (e) {
+        console.warn('Failed import kept in memory only', e);
+        notStored += 1;
+      }
+      photos.push(hydrateLocal(rec));
+      newIds.add(rec.meta.id);
+      added += 1;
+      pending += 1;
+      issues.push({ name: file.name || '', kind: rec.meta.failed.kind, id: rec.meta.id, stored: !!rec.original });
     }
   }
   if (!added) {
     toast(t('toast.noFiles'), 3200);
+    if (issues.length) showImportIssues(issues);
     return;
   }
-  afterImport(newIds, added, skipped, notStored);
+  afterImport(newIds, added, skipped, notStored, pending);
+  if (issues.length) showImportIssues(issues);
 }
 
-function afterImport(newIds, added, skipped, notStored) {
+function pfailReason(kind) {
+  const key = `pfail.${kind}`;
+  const val = t(key);
+  return val === key ? t('pfail.unknown') : val;
+}
+
+function showImportIssues(issues) {
+  const rows = issues.slice(0, 14)
+    .map((it) => `<li><b>${esc(it.name || '?')}</b><span>${esc(pfailReason(it.kind))}</span></li>`)
+    .join('');
+  const storedIds = issues.filter((it) => it.id && it.stored).map((it) => it.id);
+  openModal(`<h3>${esc(t('pfail.issuesTitle', { n: issues.length }))}</h3>
+    <p class="mnote">${esc(t('pfail.issuesNote'))}</p>
+    <ul class="pfail-list">${rows}${issues.length > 14 ? '<li>…</li>' : ''}</ul>
+    <div class="fin-actions">
+      <button class="tbtn" id="pfi-close">${t('pfail.close')}</button>
+      ${storedIds.length ? `<button class="tbtn primary" id="pfi-retry">${t('pfail.retryAll')}</button>` : ''}
+    </div>`);
+  $('#pfi-close').onclick = closeModal;
+  const btn = $('#pfi-retry');
+  if (btn) {
+    btn.onclick = async () => {
+      closeModal();
+      let ok = 0;
+      for (const id of storedIds) {
+        if (await retryPreview(id, { quiet: true })) ok += 1;
+      }
+      toast(ok ? t('pfail.retryOkN', { n: ok }) : t('pfail.retryFail'), 3200);
+    };
+  }
+}
+
+async function retryPreview(id, opts = {}) {
+  const p = photoById(id);
+  if (!p) return false;
+  let rec = null;
+  try { rec = await getLocal(id); } catch { /* storage unavailable */ }
+  if (!rec) {
+    if (!opts.quiet) toast(t('pfail.notStored'), 3200);
+    return false;
+  }
+  if (!rec.original && rec.meta?.handle) {
+    try { rec.original = await rec.meta.handle.getFile(); } catch { /* permission or file gone */ }
+  }
+  if (!rec.original) {
+    if (!opts.quiet) {
+      toast(t('pfail.noOriginal'), 4200);
+      fileInput?.click();
+    }
+    return false;
+  }
+  const detach = () => {
+    for (const u of [p.preview, p.thumb, p.large, p.originalUrl]) {
+      if (u && String(u).startsWith('blob:')) {
+        try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+      }
+    }
+  };
+  try {
+    const fresh = await importFile(rec.original, {
+      id,
+      path: rec.meta?.file,
+      srcName: rec.meta?.srcName,
+      handle: rec.meta?.handle || null,
+      dir: rec.meta?.dir || null,
+    });
+    fresh.meta.title = rec.meta?.title || fresh.meta.title;
+    await putLocal(fresh);
+    detach();
+    const np = hydrateLocal(fresh);
+    const idx = photos.findIndex((x) => x.id === id);
+    if (idx >= 0) photos[idx] = np;
+    resort();
+    if (state.view === 'edit' && state.current === id) enterEdit(id);
+    else if (state.view === 'library') renderLibrary();
+    else if (state.view === 'cull') {
+      renderStages();
+      if (cull.view === 'viewer') renderViewer();
+      else renderGrid();
+    }
+    if (!opts.quiet) toast(t('pfail.retryOk'), 2600);
+    return true;
+  } catch (err) {
+    console.warn('Preview retry failed', err);
+    const failed = failedImportRecord(rec.original, err, { id, path: rec.meta?.file });
+    failed.meta.title = rec.meta?.title || failed.meta.title;
+    try { await putLocal(failed); } catch { /* memory only */ }
+    detach();
+    const np = hydrateLocal(failed);
+    const idx = photos.findIndex((x) => x.id === id);
+    if (idx >= 0) photos[idx] = np;
+    if (state.view === 'library') renderLibrary();
+    else if (state.view === 'cull') {
+      renderStages();
+      if (cull.view === 'viewer') renderViewer();
+      else renderGrid();
+    }
+    if (!opts.quiet) {
+      toast(t('pfail.retryFail'), 3000);
+      openPreviewIssue(np, err);
+    }
+    return false;
+  }
+}
+
+function afterImport(newIds, added, skipped, notStored, pending = 0) {
   resort();
   if (state.view === 'cull') {
     cull.round = 0;
@@ -5816,7 +6033,11 @@ function afterImport(newIds, added, skipped, notStored) {
   buildFilmstrip();
   updateEditTab();
   updateStatus();
-  let message = skipped ? t('toast.importedSkip', { n: added, skipped }) : tN('toast.imported', added);
+  let message = pending
+    ? t('toast.importedIssues', { n: added, pending })
+    : skipped
+      ? t('toast.importedSkip', { n: added, skipped })
+      : tN('toast.imported', added);
   if (notStored) message += ` ${t('toast.notStored', { n: notStored })}`;
   toast(message, 3600);
   computeSharpness();
@@ -5855,6 +6076,7 @@ async function importProjectFolder() {
   let added = 0;
   let skipped = 0;
   const newIds = new Set();
+  const issues = [];
   for (const item of items) {
     try {
       const rec = await importFile(item.file, {
@@ -5874,15 +6096,37 @@ async function importProjectFolder() {
       photos.push(p);
       newIds.add(p.id);
       added += 1;
-    } catch {
-      skipped += 1;
+    } catch (err) {
+      let rec = null;
+      try {
+        rec = failedImportRecord(item.file, err, {
+          keepOriginal: false,
+          handle: item.handle,
+          dir: item.dir,
+          path: item.path,
+          project: true,
+          srcName: root.name,
+        });
+      } catch { /* reason still reported below */ }
+      if (rec) {
+        try { await putLocal(rec); } catch { /* memory only */ }
+        photos.push(hydrateLocal(rec));
+        newIds.add(rec.meta.id);
+        added += 1;
+        issues.push({ name: item.file.name, kind: rec.meta.failed.kind, id: rec.meta.id, stored: true });
+      } else {
+        skipped += 1;
+        issues.push({ name: item.file.name, kind: err?.kind || 'decode', stored: false });
+      }
     }
   }
   if (!added) {
     toast(t('toast.noFiles'), 3200);
+    if (issues.length) showImportIssues(issues);
     return;
   }
   toast(t('lib.projectAdded', { name: root.name }), 2400);
+  if (issues.length) showImportIssues(issues);
   afterImport(newIds, added, skipped, 0);
 }
 
@@ -5891,7 +6135,7 @@ function setupImportInputs() {
   fileInput = document.createElement('input');
   fileInput.type = 'file';
   fileInput.id = 'joy-file-input';
-  fileInput.accept = `image/*,${rawExt}`;
+  fileInput.accept = `image/*,.heic,.heif,${rawExt}`;
   fileInput.multiple = true;
   fileInput.hidden = true;
   document.body.append(fileInput);
@@ -6152,6 +6396,13 @@ function bindEvents() {
   window.addEventListener('blur', closeCtxMenu);
 
   els.grid.addEventListener('click', (e) => {
+    const addBtn = e.target.closest('[data-empty-add]');
+    if (addBtn) {
+      e.preventDefault();
+      if (addBtn.dataset.emptyAdd === 'folder') importProjectFolder();
+      else fileInput?.click();
+      return;
+    }
     const card = e.target.closest('.card');
     if (!card) return;
     const i = +card.dataset.i;
@@ -6568,19 +6819,14 @@ async function init() {
   buildWsSwatches();
   els.lang.textContent = getLang().toUpperCase();
   els.lang.title = t('lang.switch');
-  const res = await fetch('assets/data.json');
-  if (!res.ok) throw new Error(`data.json: HTTP ${res.status}`);
-  const data = await res.json();
-  photos = data.photos
-    .filter((p) => !hiddenSamples.has(p.id))
-    .map((p) => ({ ...p, time: Date.parse(p.taken) || 0 }));
-  sampleIds = new Set(data.photos.map((p) => p.id));
+  // The Library starts empty on every browser profile; only photos the user
+  // imports into this browser's IndexedDB are shown.
   try {
     const recs = await listLocal();
     for (const rec of recs) {
       try {
         const p = hydrateLocal(rec);
-        if (p.preview && p.width) photos.push(p);
+        if (p.preview && (p.width || p.failed)) photos.push(p);
       } catch (err) {
         console.warn('Skipped stored photo', err);
       }

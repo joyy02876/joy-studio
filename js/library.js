@@ -5,7 +5,8 @@ const FOLDERS = 'folders';
 const THUMBS = 'thumbs';
 
 const RAW_EXT = new Set(['cr2', 'cr3', 'nef', 'arw', 'dng', 'raf', 'orf', 'rw2', 'pef', 'srw', '3fr', 'x3f', 'rwl', 'nrw']);
-const IMG_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'bmp', 'tif', 'tiff']);
+const IMG_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif']);
+const HEIC_EXT = new Set(['heic', 'heif']);
 const MAX_BYTES = 400 * 1024 * 1024;
 
 let seq = 0;
@@ -26,8 +27,11 @@ export function isSupportedName(name) {
 export function isSupported(file) {
   if (isSupportedName(file.name)) return true;
   const type = (file.type || '').toLowerCase();
-  if (type.includes('heic') || type.includes('heif')) return false;
   return type.startsWith('image/');
+}
+
+export function isHeic(file) {
+  return HEIC_EXT.has(extOf(file?.name)) || /hei[cf]/i.test(file?.type || '');
 }
 
 export function canUseFs() {
@@ -220,87 +224,158 @@ async function jpegCandidates(file) {
   return { u8, cands: out.slice(0, 4) };
 }
 
+/* Mobile browsers are stricter about createImageBitmap (options dictionary,
+   large allocations, HEIC). Try the <img> decoder first there: it honours EXIF
+   orientation and lets the platform downsample huge captures. */
+const PREFER_IMG = typeof navigator !== 'undefined'
+  && (/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '')
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+async function bitmapTry(source, options) {
+  const bmp = await createImageBitmap(source, options);
+  if (!bmp || !bmp.width || !bmp.height) {
+    bmp?.close?.();
+    throw new Error('empty bitmap');
+  }
+  return bmp;
+}
+
+async function imageElement(source) {
+  const url = URL.createObjectURL(source);
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = url;
+  try {
+    if (typeof img.decode === 'function') {
+      await img.decode();
+    } else {
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('img error'));
+      });
+    }
+    if (!img.naturalWidth || !img.naturalHeight) throw new Error('empty image');
+    return { source: img, width: img.naturalWidth, height: img.naturalHeight, release: () => URL.revokeObjectURL(url) };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+
+async function decodeImage(source, kindHint = 'decode') {
+  const bitmap = () => bitmapTry(source, { imageOrientation: 'from-image' }).then((bmp) => ({
+    source: bmp, width: bmp.width, height: bmp.height, release: () => bmp.close?.(),
+  }));
+  const bitmapPlain = () => bitmapTry(source).then((bmp) => ({
+    source: bmp, width: bmp.width, height: bmp.height, release: () => bmp.close?.(),
+  }));
+  const attempts = PREFER_IMG ? [() => imageElement(source), bitmap, bitmapPlain] : [bitmap, bitmapPlain, () => imageElement(source)];
+  let last = null;
+  for (const attempt of attempts) {
+    try {
+      return await attempt();
+    } catch (err) {
+      last = err;
+    }
+  }
+  throw Object.assign(new Error(kindHint), { kind: kindHint, cause: last });
+}
+
 async function embeddedPreview(file) {
   const { u8, cands } = await jpegCandidates(file);
   if (!cands.length) return null;
   for (const c of cands) {
     const blob = new Blob([u8.slice(c.start, c.end)], { type: 'image/jpeg' });
     try {
-      const bmp = await createImageBitmap(blob);
-      return { blob, bmp };
+      return { blob, decoded: await decodeImage(blob) };
     } catch { /* try the next largest */ }
   }
   return null;
 }
 
-async function derived(bmp, max) {
-  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
-  const w = Math.max(1, Math.round(bmp.width * scale));
-  const h = Math.max(1, Math.round(bmp.height * scale));
+async function derived(decoded, max) {
+  const sw = decoded.width || 1;
+  const sh = decoded.height || 1;
+  const scale = Math.min(1, max / Math.max(sw, sh));
+  const w = Math.max(1, Math.round(sw * scale));
+  const h = Math.max(1, Math.round(sh * scale));
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bmp, 0, 0, w, h);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+  ctx.drawImage(decoded.source, 0, 0, w, h);
+  let blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+  if (!blob) {
+    // iOS can return null from toBlob under memory pressure; dataURL still encodes.
+    try { blob = await (await fetch(canvas.toDataURL('image/jpeg', 0.85))).blob(); } catch { blob = null; }
+  }
   canvas.width = 0;
   canvas.height = 0;
-  return blob;
+  return blob && blob.size ? blob : null;
+}
+
+function importError(kind) {
+  return Object.assign(new Error(kind), { kind });
+}
+
+function metaFor(file, id, opts, extra = {}) {
+  const time = file.lastModified || Date.now();
+  const path = opts.path || file.webkitRelativePath || file.name;
+  const width = extra.width || 0;
+  const height = extra.height || 0;
+  return {
+    id,
+    file: path,
+    title: stemOf(file.name),
+    width,
+    height,
+    mpx: width && height ? Math.round((width * height) / 10000) / 100 : 0,
+    taken: new Date(time).toISOString(),
+    time,
+    local: true,
+    raw: extra.raw ?? RAW_EXT.has(extOf(file.name)),
+    camera: '',
+    previewFrom: extra.previewFrom || '',
+    size: file.size,
+    project: !!opts.project,
+    srcName: opts.srcName || '',
+    handle: opts.handle || null,
+    dir: opts.dir || null,
+    ...(extra.failed ? { failed: extra.failed } : {}),
+  };
 }
 
 export async function importFile(file, opts = {}) {
-  if (!file || !isSupported(file)) throw new Error('unsupported');
-  if (file.size > MAX_BYTES) throw new Error('too-big');
-  const ext = extOf(file.name);
-  const raw = RAW_EXT.has(ext);
+  if (!file || !isSupported(file)) throw importError('unsupported');
+  if (file.size > MAX_BYTES) throw importError('too-big');
+  const raw = RAW_EXT.has(extOf(file.name));
 
-  let bmp = null;
-  let previewBlob = null;
+  let decoded = null;
   try {
+    let previewBlob = null;
     if (raw) {
       const found = await embeddedPreview(file);
-      if (!found) throw new Error('no-preview');
-      bmp = found.bmp;
+      if (!found) throw importError('no-preview');
+      decoded = found.decoded;
       previewBlob = found.blob;
     } else {
-      try {
-        bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      } catch (e) {
-        throw new Error('decode');
-      }
+      decoded = await decodeImage(file, isHeic(file) ? 'heic' : 'decode');
     }
 
-    const preview = previewBlob || await derived(bmp, 1600);
-    const thumb = await derived(bmp, 480);
-    const width = bmp.width;
-    const height = bmp.height;
-    const mpx = Math.round((width * height) / 10000) / 100;
-    bmp.close();
+    const preview = previewBlob || await derived(decoded, 1600);
+    const thumb = await derived(decoded, 480) || preview;
+    if (!preview) throw importError('encode');
 
-    const time = file.lastModified || Date.now();
     seq += 1;
-    const id = `imp_${Date.now().toString(36)}_${seq.toString(36)}`;
-    const path = opts.path || file.webkitRelativePath || file.name;
-    const meta = {
-      id,
-      file: path,
-      title: stemOf(file.name),
-      width,
-      height,
-      mpx,
-      taken: new Date(time).toISOString(),
-      time,
-      local: true,
+    const id = opts.id || `imp_${Date.now().toString(36)}_${seq.toString(36)}`;
+    const meta = metaFor(file, id, opts, {
+      width: decoded.width,
+      height: decoded.height,
       raw,
-      camera: '',
       previewFrom: raw ? 'embedded' : 'file',
-      size: file.size,
-      project: !!opts.project,
-      srcName: opts.srcName || '',
-      handle: opts.handle || null,
-      dir: opts.dir || null,
-    };
+    });
     return {
       meta,
       preview,
@@ -310,10 +385,29 @@ export async function importFile(file, opts = {}) {
       raw,
       size: file.size,
     };
-  } catch (e) {
-    if (bmp && bmp.close) bmp.close();
-    throw e;
+  } finally {
+    decoded?.release?.();
   }
+}
+
+/* Keeps the import even when its preview cannot be built, so nothing is lost
+   silently and the entry can be retried from the stored original. */
+export function failedImportRecord(file, err, opts = {}) {
+  seq += 1;
+  const id = opts.id || `imp_${Date.now().toString(36)}_${seq.toString(36)}`;
+  const kind = err?.kind || 'decode';
+  const meta = metaFor(file || { name: opts.path || 'photo', lastModified: Date.now(), size: 0 }, id, opts, {
+    failed: { kind, message: String(err?.message || err || '') },
+  });
+  return {
+    meta,
+    preview: null,
+    thumb: null,
+    original: opts.keepOriginal === false ? null : (file && file.size <= MAX_BYTES ? file : null),
+    originalName: file?.name || '',
+    raw: meta.raw,
+    size: file?.size || 0,
+  };
 }
 
 /* ---------------------------------------------------------------- filesystem ---- */

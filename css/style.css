@@ -348,6 +348,29 @@ main { flex: 1; min-height: 0; position: relative; }
   color: var(--dim-2);
   text-align: center;
 }
+.grid-empty p { margin: 0 0 14px; }
+.empty-actions { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.pfail-detail { word-break: break-word; color: var(--dim); }
+.pfail-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+}
+.pfail-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 11.5px;
+}
+.pfail-list li:last-child { border-bottom: 0; }
+.pfail-list b { color: var(--fg); font-weight: 600; word-break: break-all; }
+.pfail-list span { color: var(--dim-2); line-height: 1.45; }
 .card {
   background: var(--panel);
   border: 1px solid var(--line-soft);
@@ -468,8 +491,7 @@ main { flex: 1; min-height: 0; position: relative; }
   color: var(--dim-2);
 }
 .hintbar span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.hintbar .credit { margin-left: auto; color: var(--dim-2); border-bottom: 1px solid transparent; }
-.hintbar .credit:hover { color: var(--dim); border-color: var(--dim-2); }
+.hintbar .sp { flex: 1; }
 
 /* ---------------------------------------------------------------- editor */
 #view-edit { display: flex; flex-direction: column; }
