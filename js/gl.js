@@ -20,6 +20,8 @@ uniform float u_vignette, u_grain, u_bw;
 uniform float u_hslHue[8], u_hslSat[8], u_hslLum[8];
 uniform vec3 u_grade[4];
 uniform float u_gradeBlend, u_gradeBalance;
+uniform sampler2D u_curve;
+uniform float u_curveOn;
 
 const float HC[8] = float[8](0.0, 0.0833, 0.1667, 0.3333, 0.5, 0.6667, 0.75, 0.8333);
 
@@ -116,6 +118,14 @@ vec3 applyGrading(vec3 cin) {
   return cin;
 }
 
+vec3 applyCurve(vec3 c) {
+  c = clamp(c, 0.0, 1.0);
+  float r = texture(u_curve, vec2((c.r * 255.0 + 0.5) / 256.0, 0.5)).r;
+  float g = texture(u_curve, vec2((c.g * 255.0 + 0.5) / 256.0, 0.5)).r;
+  float b = texture(u_curve, vec2((c.b * 255.0 + 0.5) / 256.0, 0.5)).r;
+  return vec3(r, g, b);
+}
+
 void main() {
   vec3 c = texture(u_tex, v_uv).rgb;
   if (u_bypass > 0.5) { outColor = vec4(c, 1.0); return; }
@@ -145,6 +155,7 @@ void main() {
   if (u_bw > 0.5) c = vec3(luma(c));
   else c = applyMixer(c);
   c = applyGrading(c);
+  if (u_curveOn > 0.5) c = applyCurve(c);
 
   vec2 d = v_uv - 0.5;
   d.x *= u_res.x / u_res.y;
@@ -162,6 +173,7 @@ const UNIFORMS = [
   'u_temp', 'u_tint', 'u_vibrance', 'u_saturation', 'u_vignette', 'u_grain',
   'u_bw', 'u_bypass', 'u_res', 'u_tex',
   'u_hslHue', 'u_hslSat', 'u_hslLum', 'u_grade', 'u_gradeBlend', 'u_gradeBalance',
+  'u_curve', 'u_curveOn',
 ];
 
 const ZERO8 = new Float32Array(8);
@@ -225,6 +237,16 @@ export class Renderer {
     this.params = null;
     this.bypass = false;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+    const identity = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) identity[i] = i;
+    this.curveTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, 1, 0, gl.RED, gl.UNSIGNED_BYTE, identity);
   }
 
   setImage(img) {
@@ -257,11 +279,19 @@ export class Renderer {
     if (!this.texture || !this.params) return;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.useProgram(this.program);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.uniform1i(this.u.u_tex, 0);
-    gl.uniform2f(this.u.u_res, this.canvas.width, this.canvas.height);
 
     const p = this.params;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
+    if (p.curveLut) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 1, gl.RED, gl.UNSIGNED_BYTE, p.curveLut);
+    }
+    gl.uniform1i(this.u.u_curve, 1);
+    gl.uniform1f(this.u.u_curveOn, p.curveLut ? 1 : 0);
+    gl.uniform2f(this.u.u_res, this.canvas.width, this.canvas.height);
     gl.uniform1f(this.u.u_bypass, this.bypass ? 1 : 0);
     gl.uniform1f(this.u.u_ev, p.ev || 0);
     gl.uniform1f(this.u.u_contrast, p.contrast || 0);

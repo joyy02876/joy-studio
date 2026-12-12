@@ -16,6 +16,15 @@ function num(raw, lo, hi) {
   return Number.isFinite(v) ? clamp(v, lo, hi) : null;
 }
 
+function curveNumbers(text) {
+  const nums = String(text).split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n));
+  const pts = [];
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    pts.push([clamp(nums[i] / 255, 0, 1), clamp(nums[i + 1] / 255, 0, 1)]);
+  }
+  return pts;
+}
+
 function splitMaps(desc) {
   const crs = new Map();
   const joy = new Map();
@@ -141,6 +150,26 @@ export function parsePresetXmp(text, fallbackName = 'Imported preset') {
   if (grading.blend == null && stb !== null) grading.balance = stb;
   if (Object.keys(grading).length) adj.grading = grading;
 
+  const seq = /<crs:ToneCurvePV2012[^>]*>([\s\S]*?)<\/crs:ToneCurvePV2012>/i.exec(text)
+    || /<crs:ToneCurve[^>]*>([\s\S]*?)<\/crs:ToneCurve>/i.exec(text);
+  let curvePts = null;
+  if (seq) {
+    curvePts = [...seq[1].matchAll(/<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/gi)]
+      .flatMap((m) => curveNumbers(m[1]));
+  } else {
+    const flat = crs.get('ToneCurvePV2012') || crs.get('ToneCurve');
+    if (flat) curvePts = curveNumbers(flat);
+  }
+  if (curvePts) {
+    const pts = [];
+    for (const [x, y] of curvePts) {
+      const last = pts[pts.length - 1];
+      if (last && Math.abs(last[0] - x) < 1e-4) last[1] = y;
+      else pts.push([x, y]);
+    }
+    if (pts.length >= 2) { adj.curve = pts; matched += 1; }
+  }
+
   const name = (title || fallbackName).replace(/\.xmp$/i, '').trim().slice(0, 40) || 'Imported preset';
   return { name, adj, matched };
 }
@@ -169,6 +198,22 @@ export function buildPresetXmp(edit) {
     crs:LuminanceAdjustment${cap}="${Math.round(ch.l)}"`;
   }).join('\n');
   const g = e.grading;
+  const rawPts = (Array.isArray(e.curve) ? e.curve : [])
+    .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(+p[0]) && Number.isFinite(+p[1]))
+    .map(([x, y]) => [clamp(+x, 0, 1), clamp(+y, 0, 1)])
+    .sort((a, b) => a[0] - b[0]);
+  const curvePts = [];
+  for (const p of rawPts) {
+    const last = curvePts[curvePts.length - 1];
+    if (last && Math.abs(last[0] - p[0]) < 1e-4) last[1] = p[1];
+    else curvePts.push(p);
+  }
+  const curveFlat = curvePts.length < 2 || curvePts.every(([x, y]) => Math.abs(x - y) < 0.002);
+  const curveXml = curveFlat ? '' : `    <crs:ToneCurvePV2012>
+      <rdf:Seq>
+${curvePts.map(([x, y]) => `        <rdf:li>${Math.round(x * 255)}, ${Math.round(y * 255)}</rdf:li>`).join('\n')}
+      </rdf:Seq>
+    </crs:ToneCurvePV2012>`;
   const gradeLines = [
     `    crs:SplitToningShadowHue="${Math.round(g.shadows.h)}"`,
     `    crs:SplitToningShadowSaturation="${Math.round(g.shadows.s)}"`,
@@ -216,7 +261,8 @@ ${gradeLines}
     joy:Tint="${Math.round(e.tint)}"
     joy:Vignette="${Math.round(e.vignette)}"
     joy:Grain="${Math.round(e.grain)}"
-    joy:BW="${e.bw ? 'True' : 'False'}"/>
+    joy:BW="${e.bw ? 'True' : 'False'}"${curveXml ? '>' : '/>'}
+${curveXml ? `${curveXml}\n  </rdf:Description>` : ''}
  </rdf:RDF>
 </x:xmpmeta>
 <?xpacket end="w"?>

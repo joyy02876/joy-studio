@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=29';
-import { createSlider } from './sliders.js?v=29';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=29';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=29';
+import { Renderer } from './gl.js?v=31';
+import { createSlider } from './sliders.js?v=31';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=31';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=31';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=29';
-import { createWheel } from './wheels.js?v=29';
+} from './library.js?v=31';
+import { createWheel } from './wheels.js?v=31';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -30,11 +30,95 @@ function gradeZero() {
   };
 }
 
+const IDENTITY_CURVE = [[0, 0], [0.25, 0.25], [0.5, 0.5], [0.75, 0.75], [1, 1]];
+
+function identityCurve() {
+  return IDENTITY_CURVE.map((p) => [p[0], p[1]]);
+}
+
+function normCurve(raw) {
+  if (!Array.isArray(raw)) return identityCurve();
+  const pts = raw
+    .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+    .map(([x, y]) => [clamp(x, 0, 1), clamp(y, 0, 1)])
+    .sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const p of pts) {
+    const last = out[out.length - 1];
+    if (last && Math.abs(last[0] - p[0]) < 1e-4) last[1] = p[1];
+    else out.push(p);
+  }
+  return out.length >= 2 ? out : identityCurve();
+}
+
+function isIdentityCurve(curve) {
+  return normCurve(curve).every(([x, y]) => Math.abs(x - y) < 0.002);
+}
+
+function curveSpline(pts) {
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  const n = pts.length;
+  const h = [];
+  const d = [];
+  for (let i = 0; i < n - 1; i++) {
+    h[i] = xs[i + 1] - xs[i];
+    d[i] = (ys[i + 1] - ys[i]) / h[i];
+  }
+  const m = new Array(n);
+  m[0] = d[0];
+  m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (d[i - 1] * d[i] <= 0) m[i] = 0;
+    else {
+      const w1 = 2 * h[i] + h[i - 1];
+      const w2 = h[i] + 2 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }
+  }
+  return { xs, ys, h, m };
+}
+
+function evalCurve(sp, x) {
+  const { xs, ys, h, m } = sp;
+  const n = xs.length;
+  if (x <= xs[0]) return ys[0];
+  if (x >= xs[n - 1]) return ys[n - 1];
+  let i = 0;
+  while (i < n - 2 && x > xs[i + 1]) i++;
+  const t = (x - xs[i]) / h[i];
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return clamp(
+    (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h[i] * m[i]
+      + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h[i] * m[i + 1],
+    0, 1,
+  );
+}
+
+function curveLut(curve) {
+  if (isIdentityCurve(curve)) return null;
+  const sp = curveSpline(normCurve(curve));
+  const lut = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) lut[i] = Math.round(evalCurve(sp, i / 255) * 255);
+  return lut;
+}
+
+function blendCurve(from, to, f) {
+  const a = normCurve(from);
+  const b = normCurve(to);
+  if (f >= 1) return b.map((p) => [p[0], p[1]]);
+  const xs = [...new Set([...a.map((p) => p[0]), ...b.map((p) => p[0])])].sort((p, q) => p - q);
+  const sa = curveSpline(a);
+  const sb = curveSpline(b);
+  return xs.map((x) => [x, clamp(evalCurve(sa, x) + (evalCurve(sb, x) - evalCurve(sa, x)) * f, 0, 1)]);
+}
+
 function newEdit() {
   return {
     exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
     temp: 0, tint: 0, vibrance: 0, saturation: 0, vignette: 0, grain: 0, bw: false,
-    hsl: hslZero(), grading: gradeZero(),
+    hsl: hslZero(), grading: gradeZero(), curve: identityCurve(),
     crop: { x: 0, y: 0, w: 1, h: 1 },
   };
 }
@@ -55,15 +139,15 @@ function normCrop(raw) {
 const DEFAULTS = newEdit();
 
 const SLIDERS = [
-  { group: 'light', key: 'exposure', min: -2, max: 2, step: 0.01,
+  { group: 'exposure', key: 'exposure', min: -2, max: 2, step: 0.01,
     format: (v) => (v > 0 ? '+' : '') + v.toFixed(2) },
+  { group: 'wb', key: 'temp' },
+  { group: 'wb', key: 'tint' },
   { group: 'light', key: 'contrast' },
   { group: 'light', key: 'highlights' },
   { group: 'light', key: 'shadows' },
   { group: 'light', key: 'whites' },
   { group: 'light', key: 'blacks' },
-  { group: 'color', key: 'temp' },
-  { group: 'color', key: 'tint' },
   { group: 'color', key: 'vibrance' },
   { group: 'color', key: 'saturation' },
   { group: 'effects', key: 'vignette' },
@@ -147,6 +231,7 @@ const els = {
   addFolder: $('#btn-add-folder'),
   lang: $('#btn-lang'),
   stage: $('#stage'),
+  stageTools: $('#stage-tools'),
   canvas: $('#canvas'),
   canvasBefore: $('#canvas-before'),
   canvasWrap: $('#canvas-wrap'),
@@ -310,6 +395,7 @@ function normalizeEdit(raw = {}) {
   const e = newEdit();
   for (const k of NUMERIC_KEYS) if (Number.isFinite(raw[k])) e[k] = raw[k];
   e.bw = !!raw.bw;
+  e.curve = normCurve(raw.curve);
   e.crop = normCrop(raw.crop);
   if (raw.hsl) {
     for (const c of HSL_KEYS) {
@@ -344,6 +430,7 @@ function applyEdit(target, source) {
   const next = normalizeEdit(source);
   for (const k of NUMERIC_KEYS) target[k] = next[k];
   target.bw = next.bw;
+  target.curve = next.curve;
   target.hsl = next.hsl;
   target.grading = next.grading;
   if (source && source.crop) target.crop = next.crop;
@@ -382,6 +469,7 @@ function toGL(edit) {
     vignette: e.vignette / 100,
     grain: e.grain / 100,
     bw: !!e.bw,
+    curveLut: curveLut(e.curve),
     hslHue: new Float32Array(HSL_KEYS.map((k) => e.hsl[k].h / 100)),
     hslSat: new Float32Array(HSL_KEYS.map((k) => e.hsl[k].s / 100)),
     hslLum: new Float32Array(HSL_KEYS.map((k) => e.hsl[k].l / 100)),
@@ -429,8 +517,9 @@ function fitCanvas(src = currentImage) {
   if (!src) return;
   const pad = window.innerWidth <= 900 ? 24 : 40;
   const cropPad = state.cropMode ? 64 : 0;
+  const toolsH = els.stageTools ? els.stageTools.offsetHeight : 0;
   const availW = Math.max(1, els.stage.clientWidth - pad);
-  const availH = Math.max(1, els.stage.clientHeight - pad - cropPad);
+  const availH = Math.max(1, els.stage.clientHeight - pad - cropPad - toolsH);
   const scale = Math.min(availW / src.width, availH / src.height);
   const cssW = Math.max(1, Math.floor(src.width * scale));
   const cssH = Math.max(1, Math.floor(src.height * scale));
@@ -2430,6 +2519,8 @@ const PP_UI_KEY = 'joy.presetsUI.v1';
 const PP_ROW = 30;
 const PP_SRC_LABEL = { builtin: 'pp.builtin', xmp: 'pp.imported', user: 'pp.user' };
 const PP_GROUPS = [
+  { key: 'exposure', label: 'pp.g.exposure' },
+  { key: 'curve', label: 'pp.g.curve' },
   { key: 'wb', label: 'pp.g.wb' },
   { key: 'light', label: 'pp.g.light' },
   { key: 'color', label: 'pp.g.color' },
@@ -2439,8 +2530,9 @@ const PP_GROUPS = [
   { key: 'crop', label: 'pp.g.crop' },
 ];
 const PP_GROUP_NUM = {
+  exposure: ['exposure'],
   wb: ['temp', 'tint'],
-  light: ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'],
+  light: ['contrast', 'highlights', 'shadows', 'whites', 'blacks'],
   color: ['vibrance', 'saturation', 'bw'],
   effects: ['vignette', 'grain'],
 };
@@ -2540,6 +2632,7 @@ function adjFromGroups(edit, groups) {
       for (const k of PP_GROUP_NUM[key]) adj[k] = k === 'bw' ? !!edit.bw : edit[k];
     } else if (key === 'hsl') adj.hsl = JSON.parse(JSON.stringify(edit.hsl));
     else if (key === 'grading') adj.grading = JSON.parse(JSON.stringify(edit.grading));
+    else if (key === 'curve') adj.curve = normCurve(edit.curve).map((p) => [p[0], p[1]]);
     else if (key === 'crop') adj.crop = { ...normCrop(edit.crop) };
   }
   return adj;
@@ -2582,6 +2675,7 @@ function applyPresetValues(target, adj, intensity = 100, opts = {}) {
     if (Number.isFinite(g.blend)) target.grading.blend = mixInt(target.grading.blend, clamp(g.blend, 0, 100), f);
     if (Number.isFinite(g.balance)) target.grading.balance = mixInt(target.grading.balance, clamp(g.balance, -100, 100), f);
   }
+  if (Array.isArray(adj.curve)) target.curve = blendCurve(target.curve, adj.curve, f);
   if (adj.crop && f >= 1 && !opts.skipCrop) target.crop = normCrop(adj.crop);
   return target;
 }
@@ -3192,6 +3286,191 @@ const MIX_SWATCH = {
   aqua: '#3ecfcf', blue: '#4c9ffe', purple: '#9b7bf2', magenta: '#e35fd0',
 };
 
+const PANEL_UI_KEY = 'joy.panelUI.v1';
+const panelUI = Object.assign({}, readStore(PANEL_UI_KEY, {}));
+
+function savePanelUI() {
+  try {
+    localStorage.setItem(PANEL_UI_KEY, JSON.stringify(panelUI));
+  } catch {
+    /* private mode */
+  }
+}
+
+function makePanelGroup(key, title, headExtra = '') {
+  const el = document.createElement('div');
+  const collapsed = !!panelUI[key];
+  el.className = `group${collapsed ? ' collapsed' : ''}`;
+  el.innerHTML = `<div class="grp-head">
+      <button class="grp-toggle${collapsed ? ' closed' : ''}" aria-expanded="${!collapsed}">
+        <span class="pp-chev" aria-hidden="true"></span><span class="grp-title">${esc(title)}</span>
+      </button>${headExtra}
+    </div>
+    <div class="grp-body"></div>`;
+  const toggle = el.querySelector('.grp-toggle');
+  toggle.addEventListener('click', () => {
+    const now = !panelUI[key];
+    panelUI[key] = now;
+    savePanelUI();
+    el.classList.toggle('collapsed', now);
+    toggle.classList.toggle('closed', now);
+    toggle.setAttribute('aria-expanded', String(!now));
+    if (!now && key === 'curve') requestAnimationFrame(drawCurve);
+  });
+  return { el, body: el.querySelector('.grp-body') };
+}
+
+let curveCv = null;
+let curveDrag = -1;
+
+function curvePointAt(e, cv) {
+  const r = cv.getBoundingClientRect();
+  return [
+    clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1),
+    clamp(1 - (e.clientY - r.top) / Math.max(1, r.height), 0, 1),
+  ];
+}
+
+function curveNearest(pts, nx, ny, cv) {
+  const r = cv.getBoundingClientRect();
+  let best = -1;
+  let bestD = 1e9;
+  pts.forEach(([x, y], i) => {
+    const d = Math.hypot((x - nx) * r.width, (y - ny) * r.height);
+    if (d < bestD) { bestD = d; best = i; }
+  });
+  return bestD <= 14 ? best : -1;
+}
+
+function drawCurve() {
+  const cv = curveCv;
+  if (!cv || !state.current) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssW = cv.clientWidth || 240;
+  const cssH = cv.clientHeight || 132;
+  const W = Math.round(cssW * dpr);
+  const H = Math.round(cssH * dpr);
+  if (cv.width !== W) cv.width = W;
+  if (cv.height !== H) cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#0c0e11';
+  ctx.fillRect(0, 0, cssW, cssH);
+  ctx.strokeStyle = '#1d2127';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const x = Math.round((cssW * i) / 4) + 0.5;
+    const y = Math.round((cssH * i) / 4) + 0.5;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, cssH); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cssW, y); ctx.stroke();
+  }
+  ctx.strokeStyle = '#2c3138';
+  ctx.setLineDash([3, 4]);
+  ctx.beginPath(); ctx.moveTo(0, cssH); ctx.lineTo(cssW, 0); ctx.stroke();
+  ctx.setLineDash([]);
+  const pts = normCurve(ensureEdit(state.current).curve);
+  const sp = curveSpline(pts);
+  ctx.strokeStyle = '#4c9ffe';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  for (let i = 0; i <= 128; i++) {
+    const x = i / 128;
+    const px = x * cssW;
+    const py = (1 - evalCurve(sp, x)) * cssH;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+  for (const [x, y] of pts) {
+    ctx.beginPath();
+    ctx.arc(x * cssW, (1 - y) * cssH, 3.6, 0, Math.PI * 2);
+    ctx.fillStyle = '#e8ebf0';
+    ctx.fill();
+    ctx.strokeStyle = '#0b0c0e';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+}
+
+function buildCurveGroup() {
+  const g = makePanelGroup('curve', t('panel.groups.curve'),
+    `<button class="mini grp-act" id="curve-reset">${t('curve.reset')}</button>`);
+  g.body.innerHTML = `<div class="curve-wrap"><canvas class="curve-cv" id="curve-cv"></canvas></div>
+    <div class="tiny-note">${t('curve.hint')}</div>`;
+  els.panelScroll.append(g.el);
+  curveCv = g.body.querySelector('.curve-cv');
+  const cv = curveCv;
+
+  const touch = (e) => {
+    e.preventDefault();
+    if (!state.current) return;
+    const [nx, ny] = curvePointAt(e, cv);
+    const ed = ensureEdit(state.current);
+    const pts = ed.curve.map((p) => [p[0], p[1]]);
+    let i = curveNearest(pts, nx, ny, cv);
+    if (i < 0) {
+      if (nx <= 0.01) i = 0;
+      else if (nx >= 0.99) i = pts.length - 1;
+      else {
+        i = pts.findIndex((p) => p[0] > nx);
+        if (i < 0) i = pts.length;
+        pts.splice(i, 0, [nx, ny]);
+        ed.curve = pts;
+        scheduleRender();
+        saveSoon();
+      }
+    }
+    curveDrag = i;
+    try { cv.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+    drawCurve();
+  };
+
+  cv.addEventListener('pointerdown', touch);
+  cv.addEventListener('pointermove', (e) => {
+    if (curveDrag < 0 || !state.current) return;
+    const [nx, ny] = curvePointAt(e, cv);
+    const ed = ensureEdit(state.current);
+    const pts = ed.curve.map((p) => [p[0], p[1]]);
+    const i = curveDrag;
+    if (i <= 0) pts[0][1] = ny;
+    else if (i >= pts.length - 1) pts[pts.length - 1][1] = ny;
+    else {
+      pts[i][0] = clamp(nx, pts[i - 1][0] + 0.01, pts[i + 1][0] - 0.01);
+      pts[i][1] = ny;
+    }
+    ed.curve = pts;
+    scheduleRender();
+    drawCurve();
+  });
+  const release = (e) => {
+    if (curveDrag < 0) return;
+    curveDrag = -1;
+    try { cv.releasePointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+    saveSoon();
+  };
+  cv.addEventListener('pointerup', release);
+  cv.addEventListener('pointercancel', release);
+  cv.addEventListener('dblclick', (e) => {
+    if (!state.current) return;
+    const [nx, ny] = curvePointAt(e, cv);
+    const ed = ensureEdit(state.current);
+    const i = curveNearest(ed.curve, nx, ny, cv);
+    if (i <= 0 || i >= ed.curve.length - 1) return;
+    ed.curve = ed.curve.filter((_, k) => k !== i).map((p) => [p[0], p[1]]);
+    scheduleRender();
+    saveSoon();
+    drawCurve();
+  });
+  g.el.querySelector('#curve-reset').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!state.current) return;
+    ensureEdit(state.current).curve = identityCurve();
+    scheduleRender();
+    saveSoon();
+    drawCurve();
+  });
+  drawCurve();
+}
+
 function setMix(dim, value) {
   if (!state.current) return;
   ensureEdit(state.current).hsl[state.activeMix][dim] = value;
@@ -3232,24 +3511,22 @@ function syncGrade() {
 }
 
 function buildMixer() {
-  const group = document.createElement('div');
-  group.className = 'group';
-  group.innerHTML = `<h3>${t('panel.groups.mixer')}</h3>
-    <div class="mix-chips">${HSL_KEYS.map((k) =>
+  const { el, body } = makePanelGroup('mixer', t('panel.groups.mixer'));
+  body.innerHTML = `<div class="mix-chips">${HSL_KEYS.map((k) =>
       `<button class="mix-chip ${k === state.activeMix ? 'on' : ''}" data-mix="${k}" style="--sw:${MIX_SWATCH[k]}"><i></i>${t(`mix.${k}`)}</button>`).join('')}</div>
     <div class="tiny-note">${t('mix.hint')}</div>`;
-  els.panelScroll.append(group);
+  els.panelScroll.append(el);
 
-  group.querySelectorAll('.mix-chip').forEach((chip) => {
+  body.querySelectorAll('.mix-chip').forEach((chip) => {
     chip.addEventListener('click', () => {
       state.activeMix = chip.dataset.mix;
-      group.querySelectorAll('.mix-chip').forEach((c) => c.classList.toggle('on', c === chip));
+      body.querySelectorAll('.mix-chip').forEach((c) => c.classList.toggle('on', c === chip));
       syncMix();
     });
   });
 
   const mk = (key, label, dim, min, max) => {
-    const el = createSlider({
+    const node = createSlider({
       key,
       label,
       min,
@@ -3259,9 +3536,9 @@ function buildMixer() {
       format: INT,
       onInput: (value) => setMix(dim, value),
     });
-    sliderExtras.push(el);
-    group.append(el);
-    return el;
+    sliderExtras.push(node);
+    body.append(node);
+    return node;
   };
   mixSliders = {
     h: mk('mixH', t('mix.hue'), 'h', -100, 100),
@@ -3271,20 +3548,18 @@ function buildMixer() {
 }
 
 function buildGrading() {
-  const group = document.createElement('div');
-  group.className = 'group';
-  group.innerHTML = `<h3>${t('panel.groups.grading')}</h3>
-    <div class="grade-tabs">${GRADES.map((g) =>
+  const { el, body } = makePanelGroup('grading', t('panel.groups.grading'));
+  body.innerHTML = `<div class="grade-tabs">${GRADES.map((g) =>
       `<button class="grade-tab" data-grade="${g}">${t(`grade.${g}`)}</button>`).join('')}</div>
     <div class="grade-wheel-wrap">
       <canvas class="grade-wheel" aria-label="${t('grade.wheelAria')}"></canvas>
       <span class="wheel-read" id="wheel-read"></span>
     </div>
     <div class="tiny-note">${t('grade.hint')}</div>`;
-  els.panelScroll.append(group);
+  els.panelScroll.append(el);
 
   gradeWheel?.destroy();
-  gradeWheel = createWheel(group.querySelector('.grade-wheel'), (next, reset) => {
+  gradeWheel = createWheel(body.querySelector('.grade-wheel'), (next, reset) => {
     if (!state.current) return;
     const ch = ensureEdit(state.current).grading[state.activeGrade];
     ch.h = next.h;
@@ -3295,7 +3570,7 @@ function buildGrading() {
     syncGrade();
   });
 
-  group.querySelectorAll('.grade-tab').forEach((b) => {
+  body.querySelectorAll('.grade-tab').forEach((b) => {
     b.addEventListener('click', () => {
       state.activeGrade = b.dataset.grade;
       syncGrade();
@@ -3303,10 +3578,10 @@ function buildGrading() {
   });
 
   const mk = (key, label, min, max, def, format, onInput) => {
-    const el = createSlider({ key, label, min, max, def, step: 1, format, onInput });
-    sliderExtras.push(el);
-    group.append(el);
-    return el;
+    const node = createSlider({ key, label, min, max, def, step: 1, format, onInput });
+    sliderExtras.push(node);
+    body.append(node);
+    return node;
   };
   gradeSliders = {
     h: mk('gradeH', t('mix.hue'), 0, 360, 0, (v) => `${v}°`, (v) => setGrade('h', v)),
@@ -3337,6 +3612,8 @@ function buildPanel() {
   mixSliders = null;
   gradeSliders = null;
   bwInput = null;
+  curveCv = null;
+  curveDrag = -1;
 
   const filters = document.createElement('div');
   filters.className = 'group pp';
@@ -3433,11 +3710,17 @@ function buildPanel() {
     clearPreview();
     refreshPresetList();
   });
+  const previewId = () => state.preview?.id || ppHover || state.lastPreset;
+  els.ppInt.addEventListener('pointerdown', () => {
+    const id = previewId();
+    if (id) previewPreset(id, true);
+  });
   els.ppInt.addEventListener('input', () => {
     presetUI.intensity = clamp(+els.ppInt.value || 0, 0, 100);
     els.ppIntV.textContent = `${presetUI.intensity}%`;
     savePresetUI();
-    if (state.preview) previewPreset(state.preview.id, true);
+    const id = previewId();
+    if (id) previewPreset(id, true);
   });
 
   els.ppList.addEventListener('scroll', () => {
@@ -3454,7 +3737,7 @@ function buildPanel() {
     ppHover = row.dataset.id;
     previewPreset(row.dataset.id);
   });
-  els.ppList.addEventListener('pointerleave', () => clearPreview());
+  filters.addEventListener('pointerleave', () => clearPreview());
   els.ppWin.addEventListener('click', (e) => {
     const row = e.target.closest('.prow');
     if (!row) return;
@@ -3471,18 +3754,13 @@ function buildPanel() {
   });
 
   let group = null;
-  let groupEl = null;
+  let groupBody = null;
   for (const spec of SLIDERS) {
     if (spec.group !== group) {
-      if (group === 'color' && spec.group === 'effects') {
-        buildMixer();
-        buildGrading();
-      }
       group = spec.group;
-      groupEl = document.createElement('div');
-      groupEl.className = 'group';
-      groupEl.innerHTML = `<h3>${t(`panel.groups.${group}`)}</h3>`;
-      els.panelScroll.append(groupEl);
+      const g = makePanelGroup(group, t(`panel.groups.${group}`));
+      groupBody = g.body;
+      els.panelScroll.append(g.el);
     }
     const el = createSlider({
       ...spec,
@@ -3497,7 +3775,7 @@ function buildPanel() {
       },
     });
     sliderEls.set(spec.key, el);
-    groupEl.append(el);
+    groupBody.append(el);
 
     if (spec.key === 'saturation') {
       const label = document.createElement('label');
@@ -3510,9 +3788,13 @@ function buildPanel() {
         scheduleRender();
         saveSoon();
       });
-      groupEl.append(label);
+      groupBody.append(label);
     }
+
+    if (spec.key === 'exposure') buildCurveGroup();
   }
+  buildMixer();
+  buildGrading();
   syncMix();
   syncGrade();
   renderPresets();
@@ -3525,6 +3807,7 @@ function syncPanel() {
   if (bwInput) bwInput.checked = !!edit.bw;
   syncMix();
   syncGrade();
+  drawCurve();
 }
 
 function updateMeta(p) {
