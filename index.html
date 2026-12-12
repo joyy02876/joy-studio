@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0c0e">
 <title>JOY STUDIO — RAW develop</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0e'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%234c9ffe' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=19">
+<link rel="stylesheet" href="css/style.css?v=24">
 </head>
 <body>
 
@@ -110,11 +110,47 @@
   <section id="view-edit" class="view" hidden>
     <div class="editor">
       <div class="stage" id="stage">
-        <canvas id="canvas" aria-label="Develop preview"></canvas>
+        <div class="canvas-wrap" id="canvas-wrap">
+          <canvas id="canvas" aria-label="Develop preview"></canvas>
+          <canvas id="canvas-before" aria-hidden="true" hidden></canvas>
+          <div class="ba" id="ba" hidden>
+            <span class="ba-tag before" data-i18n="editor.beforeTag">Before</span>
+            <span class="ba-tag after" data-i18n="editor.afterTag">After</span>
+            <div class="ba-line" id="ba-line"></div>
+            <button class="ba-grip" id="ba-grip" aria-label="Drag to compare" data-i18n-aria="editor.compareTitle"></button>
+          </div>
+          <div class="crop-ui" id="crop-ui" hidden>
+            <div class="crop-dim" aria-hidden="true"><i data-d="t"></i><i data-d="b"></i><i data-d="l"></i><i data-d="r"></i></div>
+            <div class="crop-box" id="crop-box">
+              <div class="crop-guides" id="crop-guides"></div>
+              <span class="ch" data-h="nw"></span><span class="ch" data-h="n"></span><span class="ch" data-h="ne"></span>
+              <span class="ch" data-h="w"></span><span class="ch" data-h="e"></span>
+              <span class="ch" data-h="sw"></span><span class="ch" data-h="s"></span><span class="ch" data-h="se"></span>
+            </div>
+          </div>
+        </div>
         <div class="stage-tools">
+          <button class="btn ghost" id="btn-crop" data-i18n="editor.crop" data-i18n-title="editor.cropTitle">Crop</button>
+          <button class="btn ghost" id="btn-compare" data-i18n="editor.compare" data-i18n-title="editor.compareTitle">Compare</button>
           <button class="btn ghost" id="btn-before" title="Hold to see the original" data-i18n="editor.before" data-i18n-title="editor.beforeTitle">Before</button>
           <button class="btn ghost" id="btn-reset" title="Reset all adjustments" data-i18n="editor.reset" data-i18n-title="editor.resetTitle">Reset</button>
           <button class="btn primary" id="btn-export" title="Export the current look" data-i18n="editor.export" data-i18n-title="editor.exportTitle">Export</button>
+        </div>
+        <div class="crop-bar" id="crop-bar" hidden>
+          <select id="crop-aspect" data-i18n-aria="crop.aspectTitle">
+            <option value="free" data-i18n="crop.free">Free</option>
+            <option value="orig" data-i18n="crop.original">Original</option>
+            <option value="1">1:1</option>
+            <option value="0.8">4:5</option>
+            <option value="1.25">5:4</option>
+            <option value="1.5">3:2</option>
+            <option value="0.6667">2:3</option>
+            <option value="1.7778">16:9</option>
+            <option value="0.5625">9:16</option>
+          </select>
+          <button class="tbtn" id="crop-guide" data-i18n-title="crop.guides"><span class="g-word" data-i18n="crop.guides">Guides</span><span class="g-word"> · </span><span id="crop-guide-name">Thirds</span></button>
+          <button class="tbtn" id="crop-reset" data-i18n="crop.reset">Reset</button>
+          <button class="tbtn primary" id="crop-done" data-i18n="crop.done">Done</button>
         </div>
         <div class="stage-info" id="stage-info"></div>
       </div>
@@ -157,6 +193,6 @@
 
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script type="module" src="js/app.js?v=19"></script>
+<script type="module" src="js/app.js?v=24"></script>
 </body>
 </html>

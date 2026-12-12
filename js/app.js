@@ -35,7 +35,21 @@ function newEdit() {
     exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
     temp: 0, tint: 0, vibrance: 0, saturation: 0, vignette: 0, grain: 0, bw: false,
     hsl: hslZero(), grading: gradeZero(),
+    crop: { x: 0, y: 0, w: 1, h: 1 },
   };
+}
+
+const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
+
+function isFullCrop(c) {
+  return !c || (c.x <= 0.0005 && c.y <= 0.0005 && c.w >= 0.999 && c.h >= 0.999);
+}
+
+function normCrop(raw) {
+  if (!raw || ![raw.x, raw.y, raw.w, raw.h].every(Number.isFinite)) return { ...FULL_CROP };
+  const x = clamp(raw.x, 0, 0.98);
+  const y = clamp(raw.y, 0, 0.98);
+  return { x, y, w: clamp(raw.w, 0.02, 1 - x), h: clamp(raw.h, 0.02, 1 - y) };
 }
 
 const DEFAULTS = newEdit();
@@ -134,6 +148,22 @@ const els = {
   lang: $('#btn-lang'),
   stage: $('#stage'),
   canvas: $('#canvas'),
+  canvasBefore: $('#canvas-before'),
+  canvasWrap: $('#canvas-wrap'),
+  ba: $('#ba'),
+  baLine: $('#ba-line'),
+  baGrip: $('#ba-grip'),
+  cropBtn: $('#btn-crop'),
+  compareBtn: $('#btn-compare'),
+  cropUi: $('#crop-ui'),
+  cropBox: $('#crop-box'),
+  cropGuides: $('#crop-guides'),
+  cropBar: $('#crop-bar'),
+  cropAspect: $('#crop-aspect'),
+  cropGuide: $('#crop-guide'),
+  cropGuideName: $('#crop-guide-name'),
+  cropReset: $('#crop-reset'),
+  cropDone: $('#crop-done'),
   stageInfo: $('#stage-info'),
   panelScroll: $('#panel-scroll'),
   photoTitle: $('#photo-title'),
@@ -174,6 +204,11 @@ const state = {
   lastPreset: null,
   activeMix: 'red',
   activeGrade: 'shadows',
+  cropMode: false,
+  compare: false,
+  ba: 0.5,
+  guide: 'thirds',
+  cropAspect: 0,
 };
 
 const cull = {
@@ -238,6 +273,9 @@ const finalize = {
 
 let renderer = null;
 let currentImage = null;
+let rendererImage = null;
+let croppedCache = { key: '', src: null };
+let cropDrag = null;
 let renderQueued = false;
 let saveTimer = 0;
 let libSearchTimer = 0;
@@ -271,6 +309,7 @@ function normalizeEdit(raw = {}) {
   const e = newEdit();
   for (const k of NUMERIC_KEYS) if (Number.isFinite(raw[k])) e[k] = raw[k];
   e.bw = !!raw.bw;
+  e.crop = normCrop(raw.crop);
   if (raw.hsl) {
     for (const c of HSL_KEYS) {
       const v = raw.hsl[c];
@@ -306,6 +345,7 @@ function applyEdit(target, source) {
   target.bw = next.bw;
   target.hsl = next.hsl;
   target.grading = next.grading;
+  if (source && source.crop) target.crop = next.crop;
   return target;
 }
 
@@ -384,25 +424,256 @@ function getRenderer() {
   return renderer;
 }
 
-function fitCanvas() {
-  if (!currentImage) return;
+function fitCanvas(src = currentImage) {
+  if (!src) return;
   const pad = window.innerWidth <= 900 ? 24 : 40;
+  const cropPad = state.cropMode ? 64 : 0;
   const availW = Math.max(1, els.stage.clientWidth - pad);
-  const availH = Math.max(1, els.stage.clientHeight - pad);
-  const scale = Math.min(availW / currentImage.width, availH / currentImage.height);
-  const cssW = Math.max(1, Math.floor(currentImage.width * scale));
-  const cssH = Math.max(1, Math.floor(currentImage.height * scale));
+  const availH = Math.max(1, els.stage.clientHeight - pad - cropPad);
+  const scale = Math.min(availW / src.width, availH / src.height);
+  const cssW = Math.max(1, Math.floor(src.width * scale));
+  const cssH = Math.max(1, Math.floor(src.height * scale));
   els.canvas.style.width = `${cssW}px`;
   els.canvas.style.height = `${cssH}px`;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   renderer?.resize(Math.round(cssW * dpr), Math.round(cssH * dpr));
 }
 
+function cropSource(img, c) {
+  if (!img || isFullCrop(c)) return img;
+  const w = img.width;
+  const h = img.height;
+  const sw = Math.max(1, Math.round(w * c.w));
+  const sh = Math.max(1, Math.round(h * c.h));
+  const sx = clamp(Math.round(w * c.x), 0, w - sw);
+  const sy = clamp(Math.round(h * c.y), 0, h - sh);
+  const cv = document.createElement('canvas');
+  cv.width = sw;
+  cv.height = sh;
+  cv.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+  return cv;
+}
+
+function displaySource(edit) {
+  const c = state.cropMode ? FULL_CROP : normCrop(edit.crop);
+  const key = `${state.current}:${c.x.toFixed(4)}:${c.y.toFixed(4)}:${c.w.toFixed(4)}:${c.h.toFixed(4)}`;
+  if (croppedCache.key !== key) croppedCache = { key, src: cropSource(currentImage, c) };
+  return croppedCache.src;
+}
+
 function draw() {
-  if (!renderer || !currentImage || !state.current) return;
-  fitCanvas();
-  renderer.setParams(toGL(ensureEdit(state.current)));
+  if (!currentImage || !state.current) return;
+  getRenderer();
+  const edit = ensureEdit(state.current);
+  const src = displaySource(edit);
+  if (rendererImage !== src) {
+    renderer.setImage(src);
+    rendererImage = src;
+  }
+  fitCanvas(src);
+  renderer.setParams(toGL(edit));
+  renderer.setBypass(false);
   renderer.render();
+  refreshCompare();
+  if (state.cropMode) layoutCrop();
+}
+
+/* ------------------------------------------------------- compare / crop */
+function applyBA() {
+  const p = clamp(state.ba, 0.02, 0.98) * 100;
+  els.canvasBefore.style.clipPath = `inset(0 ${100 - p}% 0 0)`;
+  els.baLine.style.left = `${p}%`;
+  els.baGrip.style.left = `${p}%`;
+}
+
+function refreshCompare() {
+  const on = state.compare && !state.cropMode;
+  els.ba.hidden = !on;
+  els.canvasBefore.hidden = !on;
+  if (!on) return;
+  const cw = els.canvas.width;
+  const ch = els.canvas.height;
+  if (els.canvasBefore.width !== cw) els.canvasBefore.width = cw;
+  if (els.canvasBefore.height !== ch) els.canvasBefore.height = ch;
+  renderer.setBypass(true);
+  renderer.render();
+  const ctx = els.canvasBefore.getContext('2d');
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.drawImage(els.canvas, 0, 0);
+  renderer.setBypass(false);
+  renderer.render();
+  applyBA();
+}
+
+function baSet(clientX) {
+  const r = els.canvas.getBoundingClientRect();
+  if (!r.width) return;
+  state.ba = clamp((clientX - r.left) / r.width, 0.02, 0.98);
+  applyBA();
+}
+
+function syncStageMode() {
+  els.stage.classList.toggle('cropping', state.cropMode);
+  els.stage.classList.toggle('comparing', state.compare);
+}
+
+function setCompare(on) {
+  if (on && (state.cropMode || !state.current)) return;
+  state.compare = !!on;
+  els.compareBtn.classList.toggle('on', state.compare);
+  els.before.disabled = state.compare;
+  if (state.compare) state.ba = 0.5;
+  syncStageMode();
+  scheduleRender();
+}
+
+const GUIDE_ORDER = ['thirds', 'golden', 'center', 'diag', 'off'];
+
+function drawGuides() {
+  const g = state.guide;
+  els.cropGuideName.textContent = t(`crop.guide.${g}`);
+  els.cropGuides.className = `crop-guides${g === 'diag' ? ' diag' : ''}`;
+  if (g === 'diag' || g === 'off') {
+    els.cropGuides.innerHTML = '';
+    return;
+  }
+  const pos = g === 'thirds' ? [33.333, 66.667] : g === 'golden' ? [38.2, 61.8] : [50];
+  els.cropGuides.innerHTML = `${pos.map((v) => `<i class="v" style="left:${v}%"></i>`).join('')}${pos.map((v) => `<i class="h" style="top:${v}%"></i>`).join('')}`;
+}
+
+function layoutCrop() {
+  if (!state.cropMode || !state.current) return;
+  const c = normCrop(ensureEdit(state.current).crop);
+  const box = els.cropBox;
+  box.style.left = `${c.x * 100}%`;
+  box.style.top = `${c.y * 100}%`;
+  box.style.width = `${c.w * 100}%`;
+  box.style.height = `${c.h * 100}%`;
+  els.cropUi.style.setProperty('--cx', `${c.x * 100}%`);
+  els.cropUi.style.setProperty('--cy', `${c.y * 100}%`);
+  els.cropUi.style.setProperty('--cw', `${c.w * 100}%`);
+  els.cropUi.style.setProperty('--ch', `${c.h * 100}%`);
+  drawGuides();
+}
+
+function setCrop(on) {
+  if (on === state.cropMode) return;
+  if (on && !state.current) return;
+  state.cropMode = !!on;
+  if (state.cropMode) {
+    state.compare = false;
+    state.cropAspect = 0;
+    els.cropAspect.value = 'free';
+  }
+  els.cropBtn.classList.toggle('on', state.cropMode);
+  els.compareBtn.classList.remove('on');
+  els.cropBar.hidden = !state.cropMode;
+  els.cropUi.hidden = !state.cropMode;
+  els.before.disabled = state.cropMode || state.compare;
+  els.ba.hidden = true;
+  els.canvasBefore.hidden = true;
+  saveSoon();
+  if (!state.cropMode) toast(t('toast.cropped'));
+  syncStageMode();
+  scheduleRender();
+}
+
+function aspectValue() {
+  const v = els.cropAspect.value;
+  if (v === 'free') return 0;
+  if (v === 'orig') return currentImage ? currentImage.width / currentImage.height : 0;
+  return +v || 0;
+}
+
+function centeredAspect(a) {
+  if (!a || !currentImage) return { ...FULL_CROP };
+  const k = (a * currentImage.height) / currentImage.width;
+  const h = Math.min(1, 1 / k);
+  const w = Math.min(1, h * k);
+  return { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+}
+
+function setAspect() {
+  if (!state.current) return;
+  state.cropAspect = aspectValue();
+  if (state.cropAspect) {
+    ensureEdit(state.current).crop = centeredAspect(state.cropAspect);
+    saveSoon();
+  }
+  layoutCrop();
+}
+
+function lockAspectRect(r, mode, s) {
+  const a = state.cropAspect;
+  if (!a || mode === 'move' || !currentImage) return r;
+  const k = (a * currentImage.height) / currentImage.width;
+  const MIN = 0.04;
+  let w = mode === 'n' || mode === 's' ? r.h * k : r.w;
+  if (mode.length === 2) {
+    const dw = Math.abs(r.w - s.w);
+    const dh = Math.abs(r.h - s.h);
+    if (dh * k > dw) w = r.h * k;
+  }
+  const ax = mode.includes('w') ? s.x + s.w : mode.includes('e') ? s.x : s.x + s.w / 2;
+  const ay = mode.includes('n') ? s.y + s.h : mode.includes('s') ? s.y : s.y + s.h / 2;
+  const maxW = mode.includes('w') ? ax : mode.includes('e') ? 1 - ax : 2 * Math.min(ax, 1 - ax);
+  const maxH = mode.includes('n') ? ay : mode.includes('s') ? 1 - ay : 2 * Math.min(ay, 1 - ay);
+  w = Math.min(Math.max(w, MIN, MIN * k), maxW, maxH * k);
+  let h = w / k;
+  if (h > maxH) {
+    h = maxH;
+    w = h * k;
+  }
+  const x = mode.includes('w') ? ax - w : mode.includes('e') ? ax : ax - w / 2;
+  const y = mode.includes('n') ? ay - h : mode.includes('s') ? ay : ay - h / 2;
+  return { x: clamp(x, 0, 1 - w), y: clamp(y, 0, 1 - h), w, h };
+}
+
+function cropDown(e) {
+  if (!state.cropMode || !state.current) return;
+  const handle = e.target.closest?.('.ch');
+  if (!handle && !e.target.closest?.('#crop-box')) return;
+  e.preventDefault();
+  cropDrag = {
+    id: e.pointerId,
+    mode: handle ? handle.dataset.h : 'move',
+    startX: e.clientX,
+    startY: e.clientY,
+    rect: { ...normCrop(ensureEdit(state.current).crop) },
+    box: els.canvas.getBoundingClientRect(),
+  };
+  els.cropUi.setPointerCapture(e.pointerId);
+}
+
+function cropMove(e) {
+  if (!cropDrag || e.pointerId !== cropDrag.id) return;
+  e.preventDefault();
+  const { mode, rect: s } = cropDrag;
+  const dx = (e.clientX - cropDrag.startX) / (cropDrag.box.width || 1);
+  const dy = (e.clientY - cropDrag.startY) / (cropDrag.box.height || 1);
+  const MIN = 0.04;
+  let r;
+  if (mode === 'move') {
+    r = { ...s, x: clamp(s.x + dx, 0, 1 - s.w), y: clamp(s.y + dy, 0, 1 - s.h) };
+  } else {
+    let x0 = s.x;
+    let y0 = s.y;
+    let x1 = s.x + s.w;
+    let y1 = s.y + s.h;
+    if (mode.includes('w')) x0 = clamp(s.x + dx, 0, x1 - MIN);
+    if (mode.includes('e')) x1 = clamp(s.x + s.w + dx, x0 + MIN, 1);
+    if (mode.includes('n')) y0 = clamp(s.y + dy, 0, y1 - MIN);
+    if (mode.includes('s')) y1 = clamp(s.y + s.h + dy, y0 + MIN, 1);
+    r = lockAspectRect({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, mode, s);
+  }
+  ensureEdit(state.current).crop = r;
+  layoutCrop();
+}
+
+function cropUp(e) {
+  if (!cropDrag || e.pointerId !== cropDrag.id) return;
+  cropDrag = null;
+  saveSoon();
 }
 
 function scheduleRender() {
@@ -1077,15 +1348,17 @@ function uniqueJobName(name, used) {
 async function jpegFor(p) {
   const src = p.originalUrl && !p.raw ? p.originalUrl : p.large;
   const img = await loadImage(src);
-  let w = img.width;
-  let h = img.height;
+  const edit = ensureEdit(p.id);
+  const base = cropSource(img, normCrop(edit.crop));
+  let w = base.width;
+  let h = base.height;
   const maxDim = Math.max(w, h);
   if (maxDim > 12000) {
     const s = 12000 / maxDim;
     w = Math.max(1, Math.round(w * s));
     h = Math.max(1, Math.round(h * s));
   }
-  const canvas = Renderer.renderTo(img, toGL(ensureEdit(p.id)), w, h);
+  const canvas = Renderer.renderTo(base, toGL(edit), w, h);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
   canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
   if (!blob) throw new Error('JPEG encoding failed');
@@ -2570,6 +2843,19 @@ async function enterEdit(id) {
   els.viewLibrary.hidden = true;
   els.viewEdit.hidden = false;
   setTabs('edit');
+  state.cropMode = false;
+  state.compare = false;
+  state.ba = 0.5;
+  state.cropAspect = 0;
+  els.cropBtn.classList.remove('on');
+  els.compareBtn.classList.remove('on');
+  els.cropBar.hidden = true;
+  els.cropUi.hidden = true;
+  els.ba.hidden = true;
+  els.canvasBefore.hidden = true;
+  els.before.disabled = false;
+  els.cropAspect.value = 'free';
+  syncStageMode();
   updateMeta(p);
   syncPanel();
   renderPresets();
@@ -2579,7 +2865,8 @@ async function enterEdit(id) {
     const img = await loadImage(p.preview);
     if (state.current !== id) return;
     currentImage = img;
-    getRenderer().setImage(img);
+    rendererImage = null;
+    croppedCache = { key: '', src: null };
     draw();
   } catch (err) {
     console.error(err);
@@ -2620,15 +2907,17 @@ async function exportPhoto() {
   els.export.textContent = t('editor.exporting');
   try {
     const img = await loadImage(p.originalUrl && !p.raw ? p.originalUrl : p.large);
-    let w = img.width;
-    let h = img.height;
+    const edit = ensureEdit(p.id);
+    const base = cropSource(img, normCrop(edit.crop));
+    let w = base.width;
+    let h = base.height;
     const maxDim = Math.max(w, h);
     if (maxDim > 12000) {
       const s = 12000 / maxDim;
       w = Math.max(1, Math.round(w * s));
       h = Math.max(1, Math.round(h * s));
     }
-    const canvas = Renderer.renderTo(img, toGL(ensureEdit(p.id)), w, h);
+    const canvas = Renderer.renderTo(base, toGL(edit), w, h);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
     canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
     if (!blob) throw new Error('Encoding failed');
@@ -3008,6 +3297,7 @@ function bindEvents() {
   });
 
   els.before.addEventListener('pointerdown', (e) => {
+    if (state.compare || state.cropMode) return;
     e.preventDefault();
     els.before.classList.add('on');
     els.before.setPointerCapture(e.pointerId);
@@ -3016,12 +3306,45 @@ function bindEvents() {
   for (const evt of ['pointerup', 'pointercancel', 'pointerleave']) {
     els.before.addEventListener(evt, () => {
       els.before.classList.remove('on');
-      setBypass(false);
+      if (!state.compare && !state.cropMode) setBypass(false);
     });
   }
 
+  els.cropBtn.addEventListener('click', () => setCrop(!state.cropMode));
+  els.compareBtn.addEventListener('click', () => setCompare(!state.compare));
+  els.cropDone.addEventListener('click', () => setCrop(false));
+  els.cropReset.addEventListener('click', () => {
+    if (!state.current) return;
+    state.cropAspect = 0;
+    els.cropAspect.value = 'free';
+    ensureEdit(state.current).crop = { ...FULL_CROP };
+    saveSoon();
+    layoutCrop();
+  });
+  els.cropGuide.addEventListener('click', () => {
+    state.guide = GUIDE_ORDER[(GUIDE_ORDER.indexOf(state.guide) + 1) % GUIDE_ORDER.length];
+    drawGuides();
+  });
+  els.cropAspect.addEventListener('change', setAspect);
+  els.cropUi.addEventListener('pointerdown', cropDown);
+  els.cropUi.addEventListener('pointermove', cropMove);
+  els.cropUi.addEventListener('pointerup', cropUp);
+  els.cropUi.addEventListener('pointercancel', cropUp);
+  els.ba.addEventListener('pointerdown', (e) => {
+    if (!state.compare) return;
+    e.preventDefault();
+    els.ba.setPointerCapture(e.pointerId);
+    baSet(e.clientX);
+  });
+  els.ba.addEventListener('pointermove', (e) => {
+    if (!state.compare || !e.buttons) return;
+    baSet(e.clientX);
+  });
+
   els.reset.addEventListener('click', () => {
     if (!state.current) return;
+    state.cropAspect = 0;
+    els.cropAspect.value = 'free';
     applyEdit(ensureEdit(state.current), newEdit());
     syncPanel();
     renderPresets();
@@ -3079,15 +3402,23 @@ function bindEvents() {
       return;
     }
     if (state.view === 'edit') {
-      if (e.key === 'ArrowRight') { e.preventDefault(); stepPhoto(1); }
+      if (e.key === 'Escape') {
+        if (state.cropMode) setCrop(false);
+        else if (state.compare) setCompare(false);
+        else location.hash = '#/cull';
+      } else if (e.key === 'ArrowRight') { e.preventDefault(); stepPhoto(1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); stepPhoto(-1); }
-      else if (e.key === '\\') { e.preventDefault(); setBypass(true); }
-      else if (e.key === 'Escape') location.hash = '#/cull';
+      else if (e.key === 'r' || e.key === 'R') { e.preventDefault(); setCrop(!state.cropMode); }
+      else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); setCompare(!state.compare); }
+      else if (e.key === '\\') {
+        e.preventDefault();
+        if (!state.compare && !state.cropMode) setBypass(true);
+      }
     }
   });
 
   document.addEventListener('keyup', (e) => {
-    if (e.key === '\\' && state.view === 'edit') setBypass(false);
+    if (e.key === '\\' && state.view === 'edit' && !state.compare && !state.cropMode) setBypass(false);
   });
 }
 
