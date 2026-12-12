@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0c0e">
 <title>JOY STUDIO — RAW develop</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0e'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%234c9ffe' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=32">
+<link rel="stylesheet" href="css/style.css?v=38">
 </head>
 <body>
 
@@ -37,9 +37,23 @@
         <option value="name" data-i18n="lib.sort.name">Name</option>
         <option value="date" data-i18n="lib.sort.date">Recent</option>
       </select>
+      <span class="ws-pick" data-ws-swatches></span>
       <button class="tbtn" id="lib-cache" data-i18n-title="lib.clearTitle">Cache</button>
       <button class="tbtn" id="lib-new" data-i18n="lib.new">New folder</button>
+      <button class="tbtn" id="lib-import-photos" data-i18n="lib.importPhotos">Import photos</button>
       <button class="tbtn primary" id="lib-import" data-i18n="lib.import">Import folder</button>
+    </div>
+    <div class="lib-selbar" id="lib-selbar" hidden>
+      <span class="selbar-count" id="lib-sel-count"></span>
+      <button class="tbtn" id="lib-sel-all" data-i18n="lib.selAll">Select all</button>
+      <button class="tbtn" id="lib-sel-none" data-i18n="lib.selNone">Deselect</button>
+      <button class="tbtn" id="lib-sel-invert" data-i18n="lib.selInvert">Invert</button>
+      <span class="sp"></span>
+      <button class="tbtn" id="lib-sel-move" data-i18n="lib.moveTo">Move to…</button>
+      <button class="tbtn" id="lib-sel-export" data-i18n="lib.export">Export</button>
+      <button class="tbtn" id="lib-sel-remove" data-i18n="lib.removeLib">Remove from Library</button>
+      <button class="tbtn danger" id="lib-sel-del" data-i18n="lib.deleteDisk">Delete…</button>
+      <button class="tbtn" id="lib-sel-clear" data-i18n="lib.selClear">Clear</button>
     </div>
     <div class="lib-intro" id="lib-intro"></div>
     <div class="lib-grid" id="lib-grid"></div>
@@ -51,8 +65,9 @@
       <label class="tool"><span data-i18n="bar.view">View</span>
         <select id="f-show">
           <option value="all" data-i18n="opt.all">All</option>
-          <option value="checked" data-i18n="opt.checked">Checked</option>
-          <option value="unchecked" data-i18n="opt.unchecked">Unchecked</option>
+          <option value="picked" data-i18n="opt.picked">Picked</option>
+          <option value="rejected" data-i18n="opt.rejected">Rejected</option>
+          <option value="unmarked" data-i18n="opt.unmarked">Unmarked</option>
         </select>
       </label>
       <label class="tool"><span data-i18n="bar.sort">Sort</span>
@@ -71,6 +86,7 @@
         </select>
       </label>
       <label class="tool"><span data-i18n="bar.size">Size</span> <input id="f-size" type="range" min="120" max="400" value="210"></label>
+      <span class="ws-pick" data-ws-swatches></span>
       <button class="tbtn add-btn" id="btn-add-files" data-i18n="bar.addFiles" data-i18n-title="bar.addFilesTitle">Files</button>
       <button class="tbtn add-btn" id="btn-add-folder" data-i18n="bar.addFolder" data-i18n-title="bar.addFolderTitle">Folder</button>
       <span class="count" id="count"></span>
@@ -85,20 +101,28 @@
         <button class="tbtn" id="btn-pin-clear" data-i18n="bar.clear">Clear</button>
       </span>
       <button class="tbtn" id="btn-next"><span data-i18n="bar.next">Next round</span> <kbd>N</kbd></button>
+      <button class="tbtn danger" id="btn-reject-batch" data-i18n-title="bar.rejectBatchTitle"><span data-i18n="bar.rejectBatch">Rejected</span> <span id="reject-count">(0)</span></button>
       <button class="tbtn danger" id="btn-delete" data-i18n-title="bar.deleteTitle"><span data-i18n="bar.delete">Delete</span> <kbd>Del</kbd></button>
       <button class="tbtn finalize" id="btn-finalize" data-i18n="fin.btn">Finalize cull</button>
       <button class="tbtn primary" id="btn-develop" data-i18n="bar.develop">Develop</button>
+      <button class="tbtn" id="btn-labels" data-i18n="bar.labels">Labels</button>
+      <button class="tbtn" id="btn-keys" data-i18n="bar.keys">Keys</button>
     </div>
     <div class="grid" id="grid"></div>
     <div class="hintbar">
-      <span><kbd>Space</kbd> <span data-i18n="hint.check">check</span></span>
-      <span><kbd>Del</kbd> <span data-i18n="hint.delete">delete from cull</span></span>
+      <span><kbd>P</kbd> <span data-i18n="hint.pick">pick</span></span>
+      <span><kbd>X</kbd> <span data-i18n="hint.reject">reject</span></span>
+      <span><kbd>U</kbd> <span data-i18n="hint.unmark">unmark</span></span>
+      <span><kbd>Space</kbd> <span data-i18n="hint.fullscreen">full-screen cull</span></span>
+      <span><kbd>Del</kbd> <span data-i18n="hint.delete">delete…</span></span>
       <span><kbd>Enter</kbd> <span data-i18n="hint.large">large view</span></span>
       <span><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> <span data-i18n="hint.side">side by side</span></span>
       <span><kbd>G</kbd> <span data-i18n="hint.similar">similar shots</span></span>
       <span><kbd>C</kbd> <span data-i18n="hint.compareAdd">add to compare</span></span>
       <span><kbd>V</kbd> <span data-i18n="hint.compareView">compare added</span></span>
       <span><kbd>Z</kbd> <span data-i18n="hint.zoom">100% zoom</span></span>
+      <span><kbd>⌘Z</kbd> <span data-i18n="hint.undo">undo</span></span>
+      <span><kbd>Shift</kbd><kbd>1–5</kbd> <span data-i18n="hint.labels">color label</span></span>
       <span><kbd>N</kbd> <span data-i18n="hint.next">next round</span></span>
       <span><kbd>B</kbd> <span data-i18n="hint.back">back</span></span>
       <span><kbd>F</kbd> <span data-i18n="hint.view">view</span></span>
@@ -135,6 +159,7 @@
           <button class="btn ghost" id="btn-before" title="Hold to see the original" data-i18n="editor.before" data-i18n-title="editor.beforeTitle">Before</button>
           <button class="btn ghost" id="btn-reset" title="Reset all adjustments" data-i18n="editor.reset" data-i18n-title="editor.resetTitle">Reset</button>
           <button class="btn ghost" id="btn-export-video" data-i18n="editor.video" data-i18n-title="editor.videoTitle">Video</button>
+          <span class="ws-pick" data-ws-swatches></span>
           <button class="btn primary" id="btn-export" title="Export the current look" data-i18n="editor.export" data-i18n-title="editor.exportTitle">Export</button>
         </div>
         <div class="crop-bar" id="crop-bar" hidden>
@@ -180,11 +205,15 @@
     <button class="tbtn" data-n="3">3</button>
     <button class="tbtn" data-n="4">4</button>
     <button class="tbtn" id="v-group"><span data-i18n="viewer.similar">Similar shots</span> <kbd>G</kbd></button>
+    <button class="tbtn" id="v-swap" hidden><span data-i18n="viewer.swap">Swap</span> <kbd>S</kbd></button>
+    <button class="tbtn" id="v-strip"><span data-i18n="viewer.strip">Filmstrip</span> <kbd>T</kbd></button>
+    <button class="tbtn" id="v-full"><span data-i18n="viewer.fullscreen">Full screen</span> <kbd>Space</kbd></button>
     <button class="tbtn" id="v-zoom"><span data-i18n="viewer.zoom">100% zoom</span> <kbd>Z</kbd></button>
     <button class="tbtn danger" id="v-delete" data-i18n-title="bar.deleteTitle"><span data-i18n="bar.delete">Delete</span> <kbd>Del</kbd></button>
     <button class="tbtn primary" id="v-develop" data-i18n="viewer.develop">Develop</button>
   </div>
   <div class="panes" id="panes"></div>
+  <div class="vstrip" id="vstrip" hidden></div>
 </div>
 
 <!-- MODAL ------------------------------------------------------------- -->
@@ -193,7 +222,8 @@
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>
+<div class="ctxmenu" id="ctxmenu" hidden role="menu"></div>
 
-<script type="module" src="js/app.js?v=32"></script>
+<script type="module" src="js/app.js?v=38"></script>
 </body>
 </html>

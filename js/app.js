@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=32';
-import { createSlider } from './sliders.js?v=32';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=32';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=32';
+import { Renderer } from './gl.js?v=38';
+import { createSlider } from './sliders.js?v=38';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=38';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=38';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
-  listLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
+  listLocal, getLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=32';
-import { createWheel } from './wheels.js?v=32';
+} from './library.js?v=38';
+import { createWheel } from './wheels.js?v=38';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -198,21 +198,42 @@ const BUILTIN_PRESETS = [
 ];
 
 const GROUP_COLORS = ['#4c9ffe', '#f2b84b', '#3ecf8e', '#c084fc', '#f472b6', '#f97316'];
+const LABEL_COLORS = [
+  ['red', '#e5484d', 'labels.red'],
+  ['yellow', '#f2b84b', 'labels.yellow'],
+  ['green', '#3ecf8e', 'labels.green'],
+  ['blue', '#4c9ffe', 'labels.blue'],
+  ['purple', '#c084fc', 'labels.purple'],
+];
+const LABEL_MEANS_KEY = 'joy.labelmeans.v1';
+const labelMeans = readStore(LABEL_MEANS_KEY, {});
+function labelHex(key) {
+  return LABEL_COLORS.find((c) => c[0] === key)?.[1] || '';
+}
+function labelName(key) {
+  return labelMeans[key] || t(`labels.default.${key}`);
+}
 const SHORTCUTS = [
   ['← → ↑ ↓', 'help.arrows'],
+  ['P X U', 'help.pxu'],
   ['Space', 'help.space'],
   ['Enter', 'help.enter'],
   ['2 3 4', 'help.digits'],
-  ['1 2 3 4', 'help.digits'],
   ['G', 'help.g'],
   ['C', 'help.c'],
   ['Ctrl + click', 'help.c'],
   ['V', 'help.v'],
+  ['S', 'viewer.swap'],
+  ['T', 'help.t'],
   ['Z', 'help.z'],
+  ['Del', 'help.del'],
+  ['⌘/Ctrl + Z', 'help.undo'],
+  ['Shift + 1 2 3 4 5', 'help.labels'],
   ['N', 'help.n'],
   ['B', 'help.b'],
   ['F', 'help.f'],
   ['Ctrl + S', 'help.s'],
+  ['Shift + W', 'help.ws'],
   ['?', 'help.question'],
   ['Esc', 'help.esc'],
 ];
@@ -257,7 +278,15 @@ const els = {
   pinClear: $('#btn-pin-clear'),
   next: $('#btn-next'),
   deleteBtn: $('#btn-delete'),
+  rejectBatch: $('#btn-reject-batch'),
+  rejectCount: $('#reject-count'),
+  labelsBtn: $('#btn-labels'),
+  keysBtn: $('#btn-keys'),
   vDelete: $('#v-delete'),
+  vSwap: $('#v-swap'),
+  vStrip: $('#v-strip'),
+  vFull: $('#v-full'),
+  vstrip: $('#vstrip'),
   developBtn: $('#btn-develop'),
   count: $('#count'),
   addFiles: $('#btn-add-files'),
@@ -304,6 +333,18 @@ const els = {
   libCache: $('#lib-cache'),
   libNew: $('#lib-new'),
   libImport: $('#lib-import'),
+  libImportPhotos: $('#lib-import-photos'),
+  libSelBar: $('#lib-selbar'),
+  libSelCount: $('#lib-sel-count'),
+  libSelAll: $('#lib-sel-all'),
+  libSelNone: $('#lib-sel-none'),
+  libSelInvert: $('#lib-sel-invert'),
+  libSelMove: $('#lib-sel-move'),
+  libSelExport: $('#lib-sel-export'),
+  libSelRemove: $('#lib-sel-remove'),
+  libSelDel: $('#lib-sel-del'),
+  libSelClear: $('#lib-sel-clear'),
+  ctxMenu: $('#ctxmenu'),
   finalizeBtn: $('#btn-finalize'),
   viewer: $('#viewer'),
   vInfo: $('#v-info'),
@@ -345,6 +386,11 @@ const cull = {
   pinMode: false,
   zoom: false,
   pin: [],
+  rejects: new Set(),
+  labels: {},
+  undo: [],
+  cine: false,
+  strip: false,
 };
 
 let photos = [];
@@ -363,6 +409,10 @@ let folderInput = null;
 const edits = readStore('joy.edits.v1', {});
 const LIBMAP_KEY = 'joy.libmap.v1';
 const libmap = readStore(LIBMAP_KEY, {});
+const LIBHIDDEN_KEY = 'joy.libhidden.v1';
+const libHidden = readStore(LIBHIDDEN_KEY, {});
+const LIBNames_KEY = 'joy.libnames.v1';
+const libNames = readStore(LIBNames_KEY, {});
 
 const lib = {
   folders: [],
@@ -381,6 +431,8 @@ const lib = {
   queue: [],
   running: 0,
   opening: false,
+  sel: new Set(),
+  hoverTimer: 0,
 };
 
 const finalize = {
@@ -422,6 +474,74 @@ function saveStore() {
 function saveSoon() {
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(saveStore, 250);
+}
+
+/* -------------------------------------------------------- workspace backdrop */
+const WS_KEY = 'joy.workspace.bg.v1';
+const WS_PRESETS = [
+  ['#000000', 'ws.black'], ['#202020', 'ws.dark'], ['#808080', 'ws.mid'],
+  ['#d0d0d0', 'ws.light'], ['#ffffff', 'ws.white'],
+];
+const workspace = Object.assign({ bg: '#202020', custom: '#3b4048' }, readStore(WS_KEY, {}));
+if (!/^#[0-9a-f]{6}$/i.test(workspace.bg)) workspace.bg = '#202020';
+if (!/^#[0-9a-f]{6}$/i.test(workspace.custom)) workspace.custom = '#3b4048';
+
+function wsLum(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+function applyWorkspaceBg() {
+  const root = document.documentElement;
+  root.style.setProperty('--ws-bg', workspace.bg);
+  const lum = wsLum(workspace.bg);
+  root.classList.toggle('ws-light', lum > 0.5);
+  root.classList.toggle('ws-mid', lum <= 0.5 && lum > 0.16);
+  document.querySelectorAll('[data-ws]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.ws.toLowerCase() === workspace.bg.toLowerCase());
+  });
+  document.querySelectorAll('[data-ws-custom]').forEach((inp) => {
+    inp.value = workspace.custom;
+  });
+}
+
+function buildWsSwatches() {
+  const html = WS_PRESETS.map(([hex, key]) =>
+    `<button class="ws-dot" data-ws="${hex}" style="--c:${hex}" title="${esc(t(key))}" aria-label="${esc(t(key))}"></button>`).join('') +
+    `<label class="ws-dot ws-custom" title="${esc(t('ws.custom'))}" aria-label="${esc(t('ws.custom'))}"><input type="color" data-ws-custom value="${workspace.custom}"></label>`;
+  document.querySelectorAll('[data-ws-swatches]').forEach((host) => { host.innerHTML = html; });
+  document.querySelectorAll('[data-ws]').forEach((b) => {
+    b.addEventListener('click', () => setWorkspaceBg(b.dataset.ws));
+  });
+  document.querySelectorAll('[data-ws-custom]').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      workspace.custom = inp.value;
+      setWorkspaceBg(inp.value, { remember: true });
+    });
+  });
+  applyWorkspaceBg();
+}
+
+function setWorkspaceBg(hex, { remember = false, quiet = true } = {}) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
+  workspace.bg = hex.toLowerCase();
+  if (remember) workspace.custom = workspace.bg;
+  try { localStorage.setItem(WS_KEY, JSON.stringify(workspace)); } catch { /* private mode */ }
+  applyWorkspaceBg();
+  if (!quiet) {
+    const named = WS_PRESETS.find(([h]) => h === workspace.bg);
+    toast(t('ws.cycle', { name: named ? t(named[1]) : workspace.bg.toUpperCase() }));
+  }
+}
+
+function cycleWorkspaceBg() {
+  const idx = WS_PRESETS.findIndex(([h]) => h === workspace.bg);
+  const next = WS_PRESETS[(idx + 1) % WS_PRESETS.length][0];
+  setWorkspaceBg(next, { quiet: false });
 }
 
 function normalizeEdit(raw = {}) {
@@ -600,6 +720,7 @@ function draw() {
   renderer.setBypass(false);
   renderer.render();
   refreshCompare();
+  refreshCurveHistogram();
   if (state.cropMode) layoutCrop();
 }
 
@@ -840,8 +961,10 @@ function poolAt(round) {
 
 function currentList() {
   const pool = poolAt(cull.round);
-  if (cull.show === 'checked') return pool.filter((p) => stageSet(cull.round).has(p.id));
-  if (cull.show === 'unchecked') return pool.filter((p) => !stageSet(cull.round).has(p.id));
+  const picked = stageSet(cull.round);
+  if (cull.show === 'picked' || cull.show === 'checked') return pool.filter((p) => picked.has(p.id));
+  if (cull.show === 'rejected') return pool.filter((p) => cull.rejects.has(p.id));
+  if (cull.show === 'unmarked' || cull.show === 'unchecked') return pool.filter((p) => !picked.has(p.id) && !cull.rejects.has(p.id));
   return pool;
 }
 
@@ -857,7 +980,14 @@ function loadCullState() {
     const stages = (saved.stages || []).map((ids) => new Set((ids || []).filter((id) => photoById(id))));
     if (stages.length) cull.stages = stages;
     cull.round = Math.min(Math.max(0, saved.cur | 0), cull.stages.length - 1);
-    cull.show = ['all', 'checked', 'unchecked'].includes(saved.show) ? saved.show : 'all';
+    cull.show = ['all', 'picked', 'rejected', 'unmarked', 'checked', 'unchecked'].includes(saved.show) ? saved.show : 'all';
+    if (cull.show === 'checked') cull.show = 'picked';
+    if (cull.show === 'unchecked') cull.show = 'unmarked';
+    cull.rejects = new Set((saved.rejects || []).filter((id) => photoById(id)));
+    cull.labels = {};
+    for (const [id, key] of Object.entries(saved.labels || {})) {
+      if (photoById(id) && labelHex(key)) cull.labels[id] = key;
+    }
     cull.sort = saved.sort === 'name' ? 'name' : 'time';
     cull.gap = [1, 2, 5, 10, 30].includes(+saved.gap) ? +saved.gap : 2;
     cull.size = Math.min(400, Math.max(120, +saved.size || 210));
@@ -885,10 +1015,16 @@ function persistCull() {
   try {
     localStorage.setItem('joy.cull.v3', JSON.stringify({
       stages, cur: cull.round, show: cull.show, sort: cull.sort, gap: cull.gap, size: cull.size,
+      rejects: [...cull.rejects], labels: cull.labels,
     }));
   } catch {
     /* private mode: keep state in memory */
   }
+}
+function saveLabelMeans() {
+  try {
+    localStorage.setItem(LABEL_MEANS_KEY, JSON.stringify(labelMeans));
+  } catch { /* private mode */ }
 }
 
 function gridCols() {
@@ -1004,6 +1140,9 @@ function updateToolbar() {
   els.next.disabled = stageSet(cull.round).size === 0;
   const list = currentList();
   els.deleteBtn.disabled = !list.length;
+  const rej = poolAt(cull.round).filter((p) => cull.rejects.has(p.id)).length;
+  if (els.rejectCount) els.rejectCount.textContent = `(${rej})`;
+  if (els.rejectBatch) els.rejectBatch.disabled = rej === 0;
   if (els.vDelete) els.vDelete.disabled = !list.length;
   if (els.count) els.count.textContent = t('count.showing', { n: list.length, total: poolAt(cull.round).length });
   updateStatus();
@@ -1036,26 +1175,30 @@ function renderGrid() {
   const st = stageSet(cull.round);
   els.grid.innerHTML = list.map((p, i) => {
     const checked = st.has(p.id);
+    const rejected = cull.rejects.has(p.id);
     const pinIdx = cull.pin.indexOf(p.id);
     const sb = sharpBadge(p, list);
     const prevG = i > 0 ? list[i - 1].g : -1;
     const nextG = i < list.length - 1 ? list[i + 1].g : -1;
     const grouped = cull.sort === 'time' && (p.g === prevG || p.g === nextG);
     const stars = rating(p.id);
+    const lbl = cull.labels[p.id] || '';
     return `
-    <article class="card ${checked ? 'pk' : ''} ${i === cull.cursor ? 'cur' : ''} ${pinIdx >= 0 ? 'pinned' : ''}"
+    <article class="card ${checked ? 'pk' : ''} ${rejected ? 'rj' : ''} ${i === cull.cursor ? 'cur' : ''} ${pinIdx >= 0 ? 'pinned' : ''}"
       data-id="${p.id}" data-i="${i}" tabindex="0">
       <div class="shot">
         <img src="${p.thumb}" alt="${esc(p.title)}" loading="lazy" decoding="async">
         <span class="tag">${extOf(p)}</span>
         ${pinIdx >= 0 ? `<span class="pin-badge">${'ABCD'[pinIdx]}</span>` : ''}
+        <span class="verdict" aria-hidden="true"><button class="vbtn pick ${checked ? 'on' : ''}" data-pick title="${t('viewer.pickBtn')} (P)">✓</button><button class="vbtn rej ${rejected ? 'on' : ''}" data-reject title="${t('viewer.rejectBtn')} (X)">✗</button></span>
         <button class="check-badge ${checked ? 'on' : ''}" data-check aria-pressed="${checked}"
           aria-label="${checked ? t('card.uncheck') : t('card.check')} ${esc(p.title)}">✓</button>
+        <span class="lbl-row" data-lblrow>${LABEL_COLORS.map(([k, hex]) => `<button class="lbl-dot ${lbl === k ? 'on' : ''}" data-lbl="${k}" style="--c:${hex}" title="${esc(labelName(k))}"></button>`).join('')}</span>
         ${grouped ? `<span class="gb" style="background:${GROUP_COLORS[p.g % GROUP_COLORS.length]}"></span>` : ''}
         ${sb ? `<span class="shp ${sb}">${t(sb === 'best' ? 'sharp.best' : 'sharp.soft')}</span>` : ''}
       </div>
       <div class="card-info">
-        <div class="card-name"><span>${esc(p.title)}</span>${stars ? `<span class="stars">${'★'.repeat(stars)}</span>` : ''}<span class="idx">${i + 1}</span></div>
+        <div class="card-name">${lbl ? `<span class="clr-dot" style="--c:${labelHex(lbl)}" title="${esc(labelName(lbl))}"></span>` : ''}<span>${esc(p.title)}</span>${stars > 1 ? `<span class="rounds">R${stars}</span>` : ''}<span class="idx">${i + 1}</span></div>
         <div class="card-meta">${cardMeta(p)}</div>
       </div>
     </article>`;
@@ -1085,10 +1228,13 @@ function fmtTime(p) {
 }
 
 /* ------------------------------------------------------------ cull actions */
-async function removeFromCull(id) {
+async function removeFromCull(id, opts = {}) {
   const p = photoById(id);
   if (!p) return;
   const name = p.title || p.file || '';
+  photos = photos.filter((x) => x.id !== id);
+  cull.rejects.delete(id);
+  delete cull.labels[id];
   photos = photos.filter((x) => x.id !== id);
   for (const st of cull.stages) st.delete(id);
   cull.pin = cull.pin.filter((x) => x !== id);
@@ -1123,35 +1269,227 @@ async function removeFromCull(id) {
   }
   updateToolbar();
   updateEditTab();
-  toast(t('toast.cullRemoved', { name }));
+  if (!opts.quiet) toast(t('toast.cullRemoved', { name }));
 }
 
 function removeCurrentFromCull() {
-  const p = currentList()[cull.cursor];
-  if (p) removeFromCull(p.id);
+  requestDeleteCurrent();
+}
+
+function focusedId() {
+  const list = currentList();
+  if (cull.view === 'viewer') {
+    const idx = viewIdx();
+    if (idx.length) return list[idx[0]]?.id || null;
+  }
+  return list[cull.cursor]?.id || null;
+}
+
+function requestDeleteCurrent() {
+  const id = focusedId();
+  if (!id) return;
+  openCullDelete([id]);
+}
+
+function diskBacked(id) {
+  const p = photoById(id);
+  return !!(p && p.dir && typeof p.dir.removeEntry === 'function' && p.handle);
+}
+
+function openCullDelete(ids, opts = {}) {
+  const list = ids.map(photoById).filter(Boolean);
+  if (!list.length) { toast(t('rejected.none')); return; }
+  const size = list.reduce((n, p) => n + (+p.size || 0), 0);
+  const allDisk = list.every((p) => diskBacked(p.id));
+  const dirNames = [...new Set(list.map((p) => p.srcName).filter(Boolean))];
+  const dest = allDisk && dirNames.length
+    ? t('del.destDisk', { name: dirNames.join(', ') })
+    : t('del.destJoy');
+  openModal(`<h3>${list.length > 1 ? t('del.title') : t('del.reqTitle')}</h3>
+    <div class="fin-stats">
+      <div class="fin-stat"><b>${list.length}</b><span>${list.length === 1 ? t('del.countOne') : t('del.count', { n: list.length })}</span></div>
+      ${size ? `<div class="fin-stat"><b>${fmtBytes(size)}</b><span>${t('del.sizeLabel')}</span></div>` : ''}
+    </div>
+    ${opts.rejected ? `<p class="mnote">${t('rejected.summary', { n: list.length, size: size ? fmtBytes(size) : '—' })}</p>` : ''}
+    ${list.length > 1 ? `<p class="mnote">${t('rejected.names')} ${list.slice(0, 8).map((p) => esc(p.title)).join(', ')}${list.length > 8 ? '…' : ''}</p>` : ''}
+    <p class="del-dest"><b>${t('del.dest')}</b> ${esc(dest)}</p>
+    <p class="mnote">${t('del.note')}</p>
+    <div class="del-actions">
+      <button class="tbtn primary" id="cd-remove">${t('del.remove')}</button>
+      ${allDisk ? `<button class="tbtn danger" id="cd-disk">${t('del.disk')}</button>` : ''}
+      <button class="tbtn" id="cd-cancel">${t('del.cancel')}</button>
+    </div>
+    <div class="del-perm" id="cd-perm" hidden>
+      <p class="mnote">${t('del.diskNote')}</p>
+      <div class="del-perm-row">
+        <input id="cd-confirm" class="savename" autocomplete="off" spellcheck="false" placeholder="DELETE" aria-label="DELETE">
+        <button class="tbtn danger" id="cd-go" disabled>${t('del.go')}</button>
+      </div>
+    </div>
+    <p class="mnote" id="cd-msg"></p>`);
+
+  const msg = $('#cd-msg');
+  $('#cd-cancel').onclick = closeModal;
+  $('#cd-remove').onclick = () => {
+    for (const p of list) removeFromCull(p.id, { quiet: true });
+    closeModal();
+    toast(list.length === 1 ? t('del.doneOne') : t('del.done', { n: list.length }), 3200);
+  };
+  const diskBtn = $('#cd-disk');
+  if (diskBtn) {
+    diskBtn.onclick = () => {
+      const perm = $('#cd-perm');
+      perm.hidden = false;
+      $('#cd-confirm').focus();
+    };
+    const input = $('#cd-confirm');
+    const go = $('#cd-go');
+    input.addEventListener('input', () => { go.disabled = input.value.trim().toUpperCase() !== 'DELETE'; });
+    go.onclick = async () => {
+      go.disabled = true;
+      let done = 0;
+      let failed = 0;
+      for (const p of list) {
+        try {
+          if (!(await ensurePermission(p.dir, 'readwrite'))) throw new Error('permission');
+          await p.dir.removeEntry(p.handle.name);
+          removeFromCull(p.id, { quiet: true });
+          done += 1;
+        } catch (err) {
+          console.warn('Cull delete failed', p.id, err);
+          failed += 1;
+        }
+      }
+      closeModal();
+      toast(failed
+        ? t('del.partial', { done, failed })
+        : done === 1 ? t('del.diskDoneOne') : t('del.diskDone', { n: done }), 3600);
+    };
+  }
+}
+
+function openRejectedDialog() {
+  const ids = poolAt(cull.round).filter((p) => cull.rejects.has(p.id)).map((p) => p.id);
+  if (!ids.length) { toast(t('rejected.none')); return; }
+  openCullDelete(ids, { rejected: true });
+}
+
+function openLabelsDialog() {
+  const rows = LABEL_COLORS.map(([k, hex]) => `
+    <div class="lbl-edit-row">
+      <span class="clr-dot" style="--c:${hex}"></span>
+      <label for="lm-${k}">${t(`labels.${k}`)}</label>
+      <input id="lm-${k}" data-lm="${k}" value="${esc(labelMeans[k] ?? t(`labels.default.${k}`))}" spellcheck="false">
+    </div>`).join('');
+  openModal(`<h3>${t('labels.title')}</h3>
+    <p class="mnote">${t('labels.note')}</p>
+    <div class="lbl-form">${rows}</div>
+    <div class="mrow right">
+      <button class="tbtn" id="lm-clear">${t('labels.clear')}</button>
+      <button class="tbtn" id="lm-cancel">${t('del.cancel')}</button>
+      <button class="tbtn primary" id="lm-save">${t('labels.save')}</button>
+    </div>`);
+  $('#lm-cancel').onclick = closeModal;
+  $('#lm-save').onclick = () => {
+    for (const inp of document.querySelectorAll('[data-lm]')) {
+      const v = inp.value.trim();
+      if (v) labelMeans[inp.dataset.lm] = v;
+      else delete labelMeans[inp.dataset.lm];
+    }
+    saveLabelMeans();
+    closeModal();
+    refreshCull();
+    toast(t('labels.saved'), 2000);
+  };
+  $('#lm-clear').onclick = () => {
+    cull.labels = {};
+    persistCull();
+    closeModal();
+    refreshCull();
+    toast(t('labels.cleared'), 2400);
+  };
 }
 
 function toggle(id) {
   if (!id) return;
-  const st = stageSet(cull.round);
-  if (st.has(id)) {
-    st.delete(id);
-    for (let k = cull.round + 1; k < cull.stages.length; k += 1) cull.stages[k].delete(id);
-  } else {
-    st.add(id);
-  }
-  persistCull();
-  renderStages();
-  updateToolbar();
+  pickAction(id, stageSet(cull.round).has(id) ? 'unmark' : 'pick');
+}
+
+function markState(id) {
+  return { picked: cull.stages.map((s) => s.has(id)), rejected: cull.rejects.has(id), label: cull.labels[id] || '' };
+}
+
+function pushUndo(entry) {
+  cull.undo.push(entry);
+  if (cull.undo.length > 100) cull.undo.shift();
+}
+
+function refreshCull() {
   if (cull.view === 'viewer') {
-    markPanes();
+    if (cull.show === 'all') markPanes();
+    else renderViewer();
+    buildViewerStrip();
   } else {
     const keep = cull.cursor;
     renderGrid();
     cull.cursor = Math.min(keep, Math.max(0, currentList().length - 1));
     paintCursor();
   }
-  updateBatchButton();
+  updateToolbar();
+}
+
+function pickAction(id, mode, opts = {}) {
+  const p = photoById(id);
+  if (!p) return;
+  const before = markState(id);
+  if (mode === 'pick') {
+    stageSet(cull.round).add(id);
+    cull.rejects.delete(id);
+  } else {
+    for (const st of cull.stages) st.delete(id);
+    if (mode === 'reject') cull.rejects.add(id);
+    else cull.rejects.delete(id);
+  }
+  if (opts.undo !== false) pushUndo({ type: 'mark', id, before });
+  persistCull();
+  renderStages();
+  refreshCull();
+  if (!opts.silent) {
+    toast(mode === 'pick' ? t('toast.picked') : mode === 'reject' ? t('toast.rejected') : t('toast.unmarked'), 1300);
+  }
+}
+
+function setLabel(id, key, opts = {}) {
+  if (!photoById(id)) return;
+  const before = cull.labels[id] || '';
+  const next = before === key ? '' : key;
+  if (next) cull.labels[id] = next;
+  else delete cull.labels[id];
+  if (opts.undo !== false) pushUndo({ type: 'label', id, before });
+  persistCull();
+  refreshCull();
+  if (!opts.silent) toast(next ? t('toast.label', { name: labelName(next) }) : t('toast.labelOff'), 1300);
+}
+
+function undoLast() {
+  const e = cull.undo.pop();
+  if (!e) { toast(t('undo.none')); return; }
+  if (!photoById(e.id)) { toast(t('undo.none')); return; }
+  if (e.type === 'mark') {
+    cull.stages.forEach((st, k) => {
+      if (e.before.picked[k]) st.add(e.id);
+      else st.delete(e.id);
+    });
+    if (e.before.rejected) cull.rejects.add(e.id);
+    else cull.rejects.delete(e.id);
+  } else if (e.type === 'label') {
+    if (e.before) cull.labels[e.id] = e.before;
+    else delete cull.labels[e.id];
+  }
+  persistCull();
+  renderStages();
+  refreshCull();
+  toast(t('undo.done'), 1100);
 }
 
 function goStage(k) {
@@ -1199,7 +1537,7 @@ function prevStage() {
 }
 
 function cycleShow() {
-  const order = ['all', 'checked', 'unchecked'];
+  const order = ['all', 'picked', 'rejected', 'unmarked'];
   cull.show = order[(order.indexOf(cull.show) + 1) % order.length];
   els.show.value = cull.show;
   cull.cursor = 0;
@@ -1252,7 +1590,7 @@ function viewIdx() {
   const list = currentList();
   if (!list.length) return [];
   if (cull.pinMode) {
-    return list.map((p, i) => (cull.pin.includes(p.id) ? i : -1)).filter((i) => i >= 0).slice(0, 4);
+    return cull.pin.map((id) => list.findIndex((p) => p.id === id)).filter((i) => i >= 0).slice(0, 4);
   }
   if (cull.group) {
     const g = list[cull.cursor].g;
@@ -1279,13 +1617,39 @@ function openViewer(n, group = false, pinMode = false) {
   renderViewer();
 }
 
+function setCine(on) {
+  cull.cine = !!on;
+  document.body.classList.toggle('cine', cull.cine);
+  els.viewer.classList.toggle('cine', cull.cine);
+  if (cull.cine) {
+    if (els.vFull) els.vFull.classList.add('on');
+    els.viewer.requestFullscreen?.().catch(() => {});
+  } else {
+    if (els.vFull) els.vFull.classList.remove('on');
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+function openCine() {
+  openViewer(1);
+  setCine(true);
+}
+
+function swapPinned() {
+  if (cull.pin.length < 2) return;
+  [cull.pin[0], cull.pin[1]] = [cull.pin[1], cull.pin[0]];
+  renderViewer();
+}
+
 function closeViewer() {
   cull.view = 'grid';
   cull.zoom = false;
   cull.pinMode = false;
   cull.group = false;
+  if (cull.cine) setCine(false);
   els.viewer.hidden = true;
   els.panes.innerHTML = '';
+  if (els.vstrip) els.vstrip.hidden = true;
   renderGrid();
 }
 
@@ -1311,10 +1675,13 @@ function renderViewer() {
   });
   els.vGroup.classList.toggle('on', cull.group);
   els.vZoom.classList.toggle('on', cull.zoom);
+  if (els.vSwap) els.vSwap.hidden = !(cull.pinMode && cnt === 2);
+  els.viewer.classList.toggle('cine', cull.cine);
 
   idx.forEach((i, k) => {
     const it = list[i];
     const sb = sharpBadge(it, list);
+    const lbl = cull.labels[it.id] || '';
     const pane = document.createElement('div');
     pane.className = 'pane' + (cull.zoom ? ' zoom' : '');
     pane.dataset.id = it.id;
@@ -1322,9 +1689,14 @@ function renderViewer() {
       <div class="sc"><img src="${it.large}" alt="${esc(it.title)}" draggable="false"></div>
       <div class="cap">
         <kbd>${k + 1}</kbd><span class="num">#${i + 1}</span>
+        ${lbl ? `<span class="clr-dot" style="--c:${labelHex(lbl)}" title="${esc(labelName(lbl))}"></span>` : ''}
         <b>${esc(it.title)}</b><span class="tag-txt">${extOf(it)}</span><span class="time">${fmtTime(it)}</span>
         ${sb ? `<span class="shp ${sb}">${t(sb === 'best' ? 'sharp.best' : 'sharp.soft')}</span>` : ''}
         <span class="state"></span>
+        <span class="pane-act">
+          <button class="vbtn pick" data-pane-pick title="${t('viewer.pickBtn')} (P)">✓</button>
+          <button class="vbtn rej" data-pane-reject title="${t('viewer.rejectBtn')} (X)">✗</button>
+        </span>
       </div>`;
     els.panes.append(pane);
     const sc = pane.querySelector('.sc');
@@ -1333,18 +1705,59 @@ function renderViewer() {
     sc.querySelector('img').addEventListener('load', () => {
       if (cull.zoom) centerZoom(sc);
     });
-    pane.querySelector('.cap').addEventListener('click', () => toggle(it.id));
+    pane.querySelector('.cap').addEventListener('click', (e) => {
+      if (e.target.closest('[data-pane-pick], [data-pane-reject]')) return;
+      toggle(it.id);
+    });
+    pane.querySelector('[data-pane-pick]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      pickAction(it.id, stageSet(cull.round).has(it.id) ? 'unmark' : 'pick');
+    });
+    pane.querySelector('[data-pane-reject]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      pickAction(it.id, cull.rejects.has(it.id) ? 'unmark' : 'reject');
+    });
   });
   markPanes();
+  buildViewerStrip();
+}
+
+function buildViewerStrip() {
+  if (!els.vstrip) return;
+  els.vstrip.hidden = !cull.strip || cull.view !== 'viewer';
+  if (els.vstrip.hidden) return;
+  const list = currentList();
+  const idx = viewIdx();
+  els.vstrip.innerHTML = list.map((p, i) => `
+    <button class="vsc ${idx.includes(i) ? 'on' : ''} ${cull.rejects.has(p.id) ? 'rj' : ''} ${stageSet(cull.round).has(p.id) ? 'pk' : ''}"
+      data-vsc="${i}" title="${esc(p.title)}">
+      <img src="${p.thumb}" alt="" loading="lazy" decoding="async">
+      ${cull.labels[p.id] ? `<i class="clr-dot" style="--c:${labelHex(cull.labels[p.id])}"></i>` : ''}
+    </button>`).join('');
+}
+
+function toggleStrip() {
+  cull.strip = !cull.strip;
+  buildViewerStrip();
+  toast(cull.strip ? t('viewer.strip') : '—', 1000);
 }
 
 function markPanes() {
   const st = stageSet(cull.round);
   els.panes.querySelectorAll('.pane').forEach((pane) => {
-    const on = st.has(pane.dataset.id);
+    const id = pane.dataset.id;
+    const on = st.has(id);
+    const rej = cull.rejects.has(id);
     pane.classList.toggle('pk', on);
+    pane.classList.toggle('rj', rej);
     const stateEl = pane.querySelector('.state');
-    if (stateEl) stateEl.textContent = on ? `✓ ${t('viewer.checked')}` : t('viewer.unchecked');
+    if (stateEl) {
+      stateEl.textContent = on ? `✓ ${t('viewer.pickedState')}` : rej ? `✗ ${t('viewer.rejectedState')}` : t('viewer.unmarkedState');
+    }
+    const pkBtn = pane.querySelector('[data-pane-pick]');
+    const rjBtn = pane.querySelector('[data-pane-reject]');
+    if (pkBtn) pkBtn.classList.toggle('on', on);
+    if (rjBtn) rjBtn.classList.toggle('on', rej);
   });
 }
 
@@ -1662,28 +2075,36 @@ function clearLibUrls() {
 async function showLibrary() {
   state.preview = null;
   state.view = 'library';
+  if (cull.cine) setCine(false);
   els.viewCull.hidden = true;
   els.viewEdit.hidden = true;
   els.viewer.hidden = true;
   els.viewLibrary.hidden = false;
   setTabs('library');
   document.title = t('title.library');
+  lib.sel.clear();
   if (!lib.loaded) loadFoldersIntoLib().then(() => { if (state.view === 'library') renderLibrary(); });
   renderLibrary();
 }
 
 function renderLibrary() {
   if (state.view !== 'library') return;
+  cancelFolderHover();
   lib.search = (els.libSearch.value || '').trim().toLowerCase();
   els.libSort.value = lib.sort;
   renderCrumbs();
   if (lib.stack.length) renderFolder();
   else renderRoot();
+  renderSelBar();
   updateCacheLabel();
 }
 
 function renderCrumbs() {
-  const parts = [`<button data-crumb="-1">${esc(t('tab.library'))}</button>`];
+  const parts = [];
+  if (lib.stack.length) {
+    parts.push(`<button class="crumb-back" data-crumb="back" aria-label="${esc(t('lib.back'))}" title="${esc(t('lib.back'))}">←</button>`);
+  }
+  parts.push(`<button data-crumb="-1">${esc(t('tab.library'))}</button>`);
   lib.stack.forEach((entry, i) => {
     parts.push('<span class="sep">›</span>');
     parts.push(i === lib.stack.length - 1
@@ -1691,6 +2112,82 @@ function renderCrumbs() {
       : `<button data-crumb="${i}">${esc(entry.name)}</button>`);
   });
   els.libCrumbs.innerHTML = parts.join('');
+}
+
+function loosePhotos() {
+  return photos.filter((p) => p.local && !libmap[p.id] && !p.handle && !p.project);
+}
+
+function currentRel(name) {
+  const root = lib.stack[0];
+  if (!root) return name;
+  return `${lib.stack.slice(1).map((s) => s.name).join('/')}${lib.stack.length > 1 ? '/' : ''}${name}`;
+}
+
+function hiddenKey(name) {
+  const root = lib.stack[0];
+  return root ? `${root.id}:${currentRel(name)}` : '';
+}
+
+function isHidden(name) {
+  return !!libHidden[hiddenKey(name)];
+}
+
+function saveLibHidden() {
+  try { localStorage.setItem(LIBHIDDEN_KEY, JSON.stringify(libHidden)); } catch { /* ignore */ }
+}
+
+function saveLibNames() {
+  try { localStorage.setItem(LIBNames_KEY, JSON.stringify(libNames)); } catch { /* ignore */ }
+}
+
+function libSelKeys() {
+  const keys = [];
+  for (const f of lib.files) if (!isHidden(f.name)) keys.push(`f:${f.name}`);
+  return keys;
+}
+
+function visibleSelKeys() {
+  if (lib.stack.length) return libSelKeys();
+  return loosePhotos().filter((p) => !lib.search || String(p.title || p.file).toLowerCase().includes(lib.search)).map((p) => `p:${p.id}`);
+}
+
+function selToggle(key) {
+  const on = !lib.sel.has(key);
+  if (on) lib.sel.add(key);
+  else lib.sel.delete(key);
+  for (const btn of document.querySelectorAll('.selbox')) {
+    if (btn.dataset.sel !== key) continue;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.closest('.card')?.classList.toggle('sel', on);
+  }
+  renderSelBar();
+}
+
+function setSelection(mode) {
+  const keys = visibleSelKeys();
+  if (mode === 'all') lib.sel = new Set(keys);
+  else if (mode === 'none') lib.sel.clear();
+  else {
+    const next = new Set();
+    for (const k of keys) if (!lib.sel.has(k)) next.add(k);
+    lib.sel = next;
+  }
+  renderLibrary();
+}
+
+function renderSelBar() {
+  const bar = els.libSelBar;
+  if (!bar) return;
+  const n = lib.sel.size;
+  bar.hidden = !n;
+  if (!n) return;
+  els.libSelCount.textContent = tN('lib.selN', n);
+  const inFolder = lib.stack.length > 0;
+  els.libSelRemove.textContent = inFolder ? t('lib.removeLib') : t('lib.removeBrowser');
+  els.libSelDel.textContent = inFolder ? t('lib.deleteDisk') : t('lib.deleteBrowser');
+  els.libSelMove.hidden = !lib.folders.length;
 }
 
 function folderMeta(f) {
@@ -1715,17 +2212,31 @@ function folderCard(f) {
 
 function renderRoot() {
   const q = lib.search;
+  const lps = loosePhotos()
+    .filter((p) => !q || String(p.title || p.file || '').toLowerCase().includes(q) || String(p.originalName || '').toLowerCase().includes(q))
+    .sort(lib.sort === 'date'
+      ? (a, b) => (b.time || 0) - (a.time || 0)
+      : (a, b) => String(a.title || a.file).localeCompare(String(b.title || b.file), undefined, { numeric: true }));
   const list = lib.folders
     .filter((f) => !q || String(f.name).toLowerCase().includes(q))
     .sort(lib.sort === 'date'
       ? (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
       : (a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
-  els.libIntro.innerHTML = `<h2>${esc(tN('lib.folders', lib.folders.length))}</h2>`;
-  if (!list.length) {
-    els.libGrid.innerHTML = `<div class="lib-empty">${q ? esc(t('lib.noMatch')) : esc(t('lib.empty'))}</div>`;
+  els.libIntro.innerHTML = `<h2>${esc(t('tab.library'))}</h2><span class="usage">${esc(tN('lib.folders', list.length))} · ${esc(tN('lib.photosN', lps.length))}</span>`;
+  const parts = [];
+  if (lps.length) {
+    parts.push(`<div class="lib-sec"><h3>${esc(t('lib.individualSection'))} <span>${lps.length}</span></h3><span class="lib-sec-hint">${esc(t('lib.individualHint'))}</span></div>`);
+    for (const p of lps) parts.push(loosePhotoCard(p));
+  }
+  if (list.length) {
+    parts.push(`<div class="lib-sec"><h3>${esc(t('lib.foldersSection'))} <span>${list.length}</span></h3></div>`);
+    for (const f of list) parts.push(folderCard(f));
+  }
+  if (!parts.length) {
+    els.libGrid.innerHTML = `<div class="lib-empty"><b>${q ? esc(t('lib.noMatch')) : esc(t('lib.empty'))}</b><br>${esc(t('lib.emptyHint'))}</div>`;
     return;
   }
-  els.libGrid.innerHTML = list.map(folderCard).join('');
+  els.libGrid.innerHTML = parts.join('');
   for (const f of list) primeFolder(f);
 }
 
@@ -1764,8 +2275,12 @@ async function primeFolder(f) {
 
 function photoCard(entry, ext) {
   const url = lib.thumbs.get(entry.name);
-  return `<article class="card lib-photo${url ? '' : ' busy'}" data-photo="${esc(entry.name)}" title="${esc(entry.name)}">
-    <div class="shot"><img alt="${esc(entry.name)}" ${url ? `src="${url}" class="ready"` : ''} decoding="async"></div>
+  const on = lib.sel.has(`f:${entry.name}`);
+  return `<article class="card lib-photo${url ? '' : ' busy'}${on ? ' sel' : ''}" data-photo="${esc(entry.name)}" title="${esc(entry.name)}">
+    <div class="shot"><img alt="${esc(entry.name)}" ${url ? `src="${url}" class="ready"` : ''} decoding="async">
+      <button class="check-badge selbox${on ? ' on' : ''}" data-sel="f:${esc(entry.name)}" aria-label="${esc(t('lib.select'))}" aria-pressed="${on}">✓</button>
+      <button class="pmenu" data-pmenu="f:${esc(entry.name)}" aria-label="${esc(t('lib.more'))}">⋯</button>
+    </div>
     <div class="card-info">
       <div class="card-name"><span>${esc(entry.name)}</span></div>
       <div class="card-meta">${esc(ext || 'photo')}</div>
@@ -1773,12 +2288,30 @@ function photoCard(entry, ext) {
   </article>`;
 }
 
+function loosePhotoCard(p) {
+  const key = `p:${p.id}`;
+  const on = lib.sel.has(key);
+  const label = p.originalName || p.file || p.title;
+  return `<article class="card lib-loose${on ? ' sel' : ''}" data-pid="${esc(p.id)}" title="${esc(label)}" draggable="true">
+    <div class="shot">
+      ${p.thumb ? `<img src="${p.thumb}" alt="${esc(p.title)}" decoding="async">` : ''}
+      <button class="check-badge selbox${on ? ' on' : ''}" data-sel="${esc(key)}" aria-label="${esc(t('lib.select'))}" aria-pressed="${on}">✓</button>
+      <button class="pmenu" data-pmenu="${esc(key)}" aria-label="${esc(t('lib.more'))}">⋯</button>
+    </div>
+    <div class="card-info">
+      <div class="card-name"><span>${esc(p.title || p.file)}</span></div>
+      <div class="card-meta">${esc(t('lib.individual'))}${p.size ? ` · ${esc(fmtBytes(p.size))}` : ''}</div>
+    </div>
+  </article>`;
+}
+
 function renderFolder() {
+  renderCrumbs();
   const cur = lib.stack[lib.stack.length - 1];
   const q = lib.search;
-  const files = lib.files.filter((f) => !q || f.name.toLowerCase().includes(q));
+  const files = lib.files.filter((f) => !isHidden(f.name) && (!q || f.name.toLowerCase().includes(q)));
   const subs = lib.subs.filter((s) => !q || s.name.toLowerCase().includes(q));
-  els.libIntro.innerHTML = `<h2>${esc(cur.name)}</h2><span class="usage">${esc(tN('lib.photosN', lib.files.length))}</span>`;
+  els.libIntro.innerHTML = `<h2>${esc(cur.name)}</h2><span class="usage">${esc(tN('lib.photosN', files.length))}</span>`;
   const cards = [];
   for (const sub of subs) {
     cards.push(`<article class="fcard" data-sub="${esc(sub.name)}">
@@ -1797,6 +2330,524 @@ function renderFolder() {
     ? cards.join('')
     : `<div class="lib-empty">${esc(q ? t('lib.emptyPhotoMatch') : t('lib.emptyFolder'))}</div>`;
   observeThumbs();
+  renderSelBar();
+}
+
+/* -------------------------------------------------- library multi-select */
+let ctxAnchor = null;
+
+function closeCtxMenu() {
+  if (!els.ctxMenu) return;
+  els.ctxMenu.hidden = true;
+  els.ctxMenu.innerHTML = '';
+  ctxAnchor = null;
+}
+
+function openCtxMenu(x, y, items) {
+  const el = els.ctxMenu;
+  if (!el) return;
+  ctxAnchor = { x, y };
+  el.innerHTML = items.map((it, i) => (it.sep
+    ? '<div class="ctx-sep"></div>'
+    : `<button class="ctx-item${it.danger ? ' danger' : ''}" role="menuitem" data-ci="${i}">${esc(it.label)}</button>`)).join('');
+  el.hidden = false;
+  el.style.left = '0px';
+  el.style.top = '0px';
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  el.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 8))}px`;
+  el.style.top = `${Math.max(6, Math.min(y, window.innerHeight - h - 8))}px`;
+  el.onclick = (ev) => {
+    const b = ev.target.closest('[data-ci]');
+    if (!b) return;
+    const item = items[+b.dataset.ci];
+    closeCtxMenu();
+    if (item?.run) item.run();
+  };
+}
+
+function keyTitle(key) {
+  if (key.startsWith('p:')) {
+    const p = photoById(key.slice(2));
+    return p ? (p.originalName || p.file || p.title) : key;
+  }
+  return key.slice(2);
+}
+
+function keysForContext(key) {
+  return lib.sel.has(key) ? [...lib.sel] : [key];
+}
+
+function photoContextMenu(key, x, y) {
+  const keys = keysForContext(key);
+  const isLoose = key.startsWith('p:');
+  const items = [
+    { label: t('lib.openDevelop'), run: () => ctxOpen(key) },
+    { label: t('lib.renamePhoto'), run: () => (isLoose ? renameLooseDialog(key.slice(2)) : openRenameFile(key.slice(2))) },
+  ];
+  if (lib.folders.length) items.push({ label: t('lib.moveTo'), run: () => moveSelected(keys) });
+  items.push(
+    { label: keys.length > 1 ? t('lib.exportN', { n: keys.length }) : t('lib.export'), run: () => exportSelected(keys) },
+    { sep: true },
+    { label: t('lib.reveal'), run: () => revealInfo(key) },
+    { label: isLoose ? t('lib.removeBrowser') : t('lib.removeLib'), run: () => removeSelected(keys) },
+    { label: isLoose ? t('lib.deleteBrowser') : t('lib.deleteDisk'), danger: true, run: () => deleteSelected(keys) },
+  );
+  openCtxMenu(x, y, items);
+}
+
+function folderContextMenu(id, x, y) {
+  const f = lib.folders.find((x) => x.id === id);
+  if (!f) return;
+  openCtxMenu(x, y, [
+    { label: t('lib.open'), run: () => openRegisteredFolder(id) },
+    { label: t('lib.rename'), run: () => renameFolderDialog(f) },
+    { sep: true },
+    { label: t('lib.reveal'), run: () => revealInfo(null, f.name) },
+    { label: t('lib.forget'), run: () => forgetFolderDialog(f) },
+  ]);
+}
+
+function subContextMenu(name, x, y) {
+  openCtxMenu(x, y, [
+    { label: t('lib.open'), run: () => { const h = lib.subs.find((s) => s.name === name); if (h) enterSub(h); } },
+    { label: t('lib.reveal'), run: () => revealInfo(null, name) },
+  ]);
+}
+
+function ctxOpen(key) {
+  if (key.startsWith('p:')) { openPhoto(key.slice(2)); return; }
+  const entry = lib.files.find((f) => f.name === key.slice(2));
+  if (entry) openLibraryPhoto(entry);
+}
+
+/* ------------------------------------------------------- library actions */
+function dropPhotoFromMemory(id) {
+  const p = photoById(id);
+  if (!p) return;
+  for (const url of [p.preview, p.thumb, p.large, p.originalUrl]) {
+    if (url && String(url).startsWith('blob:')) {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+  }
+  photos = photos.filter((x) => x.id !== id);
+  delete edits[id];
+  saveStore();
+  if (state.current === id) state.current = null;
+  lib.sel.delete(`p:${id}`);
+}
+
+function renameLooseDialog(id) {
+  const p = photoById(id);
+  if (!p) return;
+  openModal(`<h3>${t('lib.renamePhoto')}</h3>
+    <p class="mnote">${t('lib.renameLooseNote')}</p>
+    <div class="fin-row"><input id="lr-name" class="fin-name" value="${esc(p.title || '')}" spellcheck="false" aria-label="${t('lib.renamePhoto')}"></div>
+    <div class="fin-actions">
+      <button class="tbtn" id="lr-cancel">${t('lib.cancel')}</button>
+      <button class="tbtn primary" id="lr-go">${t('lib.renameGo')}</button>
+    </div>`);
+  const input = $('#lr-name');
+  input.focus();
+  input.select();
+  $('#lr-cancel').onclick = closeModal;
+  $('#lr-go').onclick = () => {
+    const name = input.value.trim().slice(0, 80);
+    if (!name) return;
+    p.title = name;
+    libNames[p.id] = name;
+    saveLibNames();
+    closeModal();
+    renderLibrary();
+    toast(t('lib.renamed', { name }), 2400);
+  };
+}
+
+function sanitizeFileName(name, oldName) {
+  let n = String(name || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
+  if (!n) return '';
+  const ext = (String(oldName).match(/\.[^.]+$/) || [])[0] || '';
+  if (ext && !/\.[^.]+$/.test(n)) n += ext;
+  return n.slice(0, 120);
+}
+
+function openRenameFile(name) {
+  openModal(`<h3>${t('lib.renamePhoto')}</h3>
+    <p class="mnote">${t('lib.renameFileNote')}</p>
+    <div class="fin-row"><input id="rf-name" class="fin-name" value="${esc(name)}" spellcheck="false" aria-label="${t('lib.renamePhoto')}"></div>
+    <div class="fin-actions">
+      <button class="tbtn" id="rf-cancel">${t('lib.cancel')}</button>
+      <button class="tbtn primary" id="rf-go">${t('lib.renameGo')}</button>
+    </div>`);
+  const input = $('#rf-name');
+  input.focus();
+  input.select();
+  $('#rf-cancel').onclick = closeModal;
+  $('#rf-go').onclick = () => renameFileOnDisk(name, input.value);
+}
+
+async function renameFileOnDisk(oldName, newName) {
+  const dir = lib.stack[lib.stack.length - 1]?.handle;
+  const entry = lib.files.find((f) => f.name === oldName);
+  if (!dir || !entry) return;
+  if (!(await ensurePermission(dir, 'readwrite'))) {
+    toast(t('lib.needPerm'), 3600);
+    return;
+  }
+  const target = sanitizeFileName(newName, oldName);
+  if (!target || target === oldName) { closeModal(); return; }
+  try {
+    let exists = true;
+    try { await dir.getFileHandle(target); } catch { exists = false; }
+    if (exists) throw new Error('exists');
+    let moved = false;
+    if (typeof entry.handle.move === 'function') {
+      try { await entry.handle.move(target); moved = true; } catch { moved = false; }
+    }
+    if (!moved) {
+      const file = await entry.handle.getFile();
+      await writeFile(dir, target, file);
+      const copy = await (await dir.getFileHandle(target)).getFile();
+      if (!(await verifyCopy(file, copy))) {
+        await dir.removeEntry(target).catch(() => {});
+        throw new Error('verify');
+      }
+      await dir.removeEntry(oldName);
+    }
+    const root = lib.stack[0];
+    const oldRel = currentRel(oldName);
+    const newRel = currentRel(target);
+    for (const map of Object.values(libmap)) {
+      if (map.fid === root.id && map.path === oldRel) map.path = newRel;
+    }
+    saveLibmap();
+    lib.sel.clear();
+    closeModal();
+    await loadFolderContents();
+    toast(t('lib.renamed', { name: target }), 2600);
+  } catch (err) {
+    console.warn('Rename failed', err);
+    closeModal();
+    toast(err?.message === 'exists' ? t('lib.renameExists') : t('lib.renameFail'), 4200);
+  }
+}
+
+function revealInfo(key, folderName) {
+  let body = '';
+  let path = '';
+  if (key && key.startsWith('p:')) {
+    body = `<p class="mnote">${t('lib.revealBrowser')}</p>`;
+  } else {
+    path = folderName || (key
+      ? `${lib.stack.map((s) => s.name).join('/')}/${key.slice(2)}`
+      : lib.stack.map((s) => s.name).join('/'));
+    body = `<p class="mnote">${t('lib.revealNoApi')}</p>${path ? `<div class="pathbox" id="rv-path">${esc(path)}</div>` : ''}`;
+  }
+  openModal(`<h3>${t('lib.reveal')}</h3>${body}
+    <div class="fin-actions">
+      ${path ? `<button class="tbtn" id="rv-copy">${t('lib.copyPath')}</button>` : ''}
+      <button class="tbtn primary" id="rv-close">${t('lib.close')}</button>
+    </div>`);
+  $('#rv-close').onclick = closeModal;
+  if (path) {
+    $('#rv-copy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText($('#rv-path').textContent);
+        toast(t('lib.copied'), 2000);
+      } catch {
+        toast(t('lib.copyFail'), 3200);
+      }
+    };
+  }
+}
+
+function moveSelected(keys) {
+  if (!keys?.length) return;
+  if (!canUseFs()) {
+    toast(t('lib.unsupported'), 4200);
+    return;
+  }
+  const list = lib.folders
+    .map((f) => `<button class="tbtn mv-target" data-mv="${esc(f.id)}">${FOLDER_SVG}<span>${esc(f.name)}</span></button>`)
+    .join('');
+  openModal(`<h3>${t('lib.moveTitle')}</h3>
+    <p class="mnote">${tN('lib.moveNote', keys.length)}</p>
+    <div class="mv-list">${list || `<p class="mnote">${t('lib.noFolders')}</p>`}</div>
+    <div class="fin-row" id="mv-newrow" hidden>
+      <input id="mv-name" class="fin-name" placeholder="${esc(t('lib.newTitle'))}" spellcheck="false" aria-label="${t('lib.newTitle')}">
+      <button class="tbtn primary" id="mv-create">${t('lib.new')}</button>
+    </div>
+    <div class="fin-actions">
+      <button class="tbtn" id="mv-new">${t('lib.moveNew')}</button>
+      <button class="tbtn" id="mv-cancel">${t('lib.cancel')}</button>
+    </div>`);
+  $('#mv-cancel').onclick = closeModal;
+  for (const b of document.querySelectorAll('[data-mv]')) {
+    b.onclick = () => {
+      const f = lib.folders.find((x) => x.id === b.dataset.mv);
+      if (f) performMove(keys, f);
+    };
+  }
+  $('#mv-new').onclick = () => {
+    const row = $('#mv-newrow');
+    row.hidden = !row.hidden;
+    if (!row.hidden) $('#mv-name').focus();
+  };
+  $('#mv-create').onclick = async () => {
+    const name = safeFolderName($('#mv-name').value);
+    if (!name) return;
+    let parent = null;
+    try {
+      parent = await window.showDirectoryPicker({ id: 'joy-move-new', mode: 'readwrite' });
+    } catch (err) {
+      if (err?.name !== 'AbortError') console.warn(err);
+      return;
+    }
+    if (!(await ensurePermission(parent, 'readwrite'))) {
+      toast(t('lib.denied'), 3200);
+      return;
+    }
+    try {
+      const handle = await parent.getDirectoryHandle(name, { create: true });
+      const rec = await registerLibraryFolder(handle, name);
+      await performMove(keys, rec);
+    } catch (err) {
+      console.warn(err);
+      toast(t('lib.createFail'), 3200);
+    }
+  };
+}
+
+async function performMove(keys, folder) {
+  const dir = folder.handle;
+  if (!(await ensurePermission(dir, 'readwrite'))) {
+    toast(t('lib.needPerm'), 3600);
+    return;
+  }
+  const used = new Set();
+  try {
+    for await (const entry of dir.values()) used.add(entry.name.toLowerCase());
+  } catch { /* fall back to in-batch uniqueness */ }
+  const unmovable = [];
+  let done = 0;
+  for (const key of keys) {
+    try {
+      if (key.startsWith('p:')) {
+        const p = photoById(key.slice(2));
+        if (!p) continue;
+        const rec = await getLocal(p.id);
+        let blob = rec?.original || p.rawBlob || null;
+        let name = p.originalName || rec?.originalName || `${baseFileName(p)}.jpg`;
+        if (!blob) {
+          blob = await jpegFor(p);
+          name = `${baseFileName(p)}_joy.jpg`;
+        }
+        await writeFile(dir, uniqueJobName(name, used), blob);
+        await removeLocal(p.id);
+        dropPhotoFromMemory(p.id);
+        done += 1;
+      } else {
+        const entry = lib.files.find((f) => f.name === key.slice(2));
+        if (!entry) continue;
+        if (!canUseFs()) { unmovable.push(key); continue; }
+        const file = await entry.handle.getFile();
+        const name = uniqueJobName(file.name, used);
+        await writeFile(dir, name, file);
+        const copy = await (await dir.getFileHandle(name)).getFile();
+        if (!(await verifyCopy(file, copy))) {
+          await dir.removeEntry(name).catch(() => {});
+          throw new Error('verify');
+        }
+        await lib.stack[lib.stack.length - 1].handle.removeEntry(entry.name);
+        done += 1;
+      }
+    } catch (err) {
+      console.warn('Move failed', key, err);
+      unmovable.push(key);
+    }
+  }
+  lib.sel.clear();
+  closeModal();
+  resort();
+  updateStatus();
+  buildFilmstrip();
+  if (lib.stack.length) await loadFolderContents();
+  renderLibrary();
+  if (done) {
+    toast(unmovable.length
+      ? t('lib.movePartial', { done, failed: unmovable.length })
+      : tN('lib.moved', done, { name: folder.name }), 3800);
+  } else {
+    toast(t('lib.moveFailed'), 4200);
+  }
+}
+
+async function exportSelected(keys) {
+  let dir = null;
+  if (canUseFs()) {
+    try {
+      dir = await window.showDirectoryPicker({ id: 'joy-lib-export', mode: 'readwrite' });
+    } catch (err) {
+      if (err?.name !== 'AbortError') console.warn(err);
+      return;
+    }
+    if (!(await ensurePermission(dir, 'readwrite'))) {
+      toast(t('lib.denied'), 3200);
+      return;
+    }
+  }
+  const used = new Set();
+  if (dir) {
+    try {
+      for await (const entry of dir.values()) used.add(entry.name.toLowerCase());
+    } catch { /* fall back to in-batch uniqueness */ }
+  }
+  let done = 0;
+  let failed = 0;
+  toast(t('lib.exporting', { n: keys.length }), 7000);
+  for (const key of keys) {
+    try {
+      let blob = null;
+      let name = '';
+      if (key.startsWith('p:')) {
+        const p = photoById(key.slice(2));
+        if (!p) continue;
+        const rec = await getLocal(p.id);
+        blob = rec?.original || p.rawBlob || null;
+        name = p.originalName || rec?.originalName || `${baseFileName(p)}.jpg`;
+        if (!blob) {
+          blob = await jpegFor(p);
+          name = `${baseFileName(p)}_joy.jpg`;
+        }
+      } else {
+        const entry = lib.files.find((f) => f.name === key.slice(2));
+        if (!entry) continue;
+        blob = await entry.handle.getFile();
+        name = entry.name;
+      }
+      name = uniqueJobName(name, used);
+      if (dir) await writeFile(dir, name, blob);
+      else {
+        downloadBlob(blob, name);
+        await new Promise((r) => setTimeout(r, 170));
+      }
+      done += 1;
+    } catch (err) {
+      console.warn('Export failed', key, err);
+      failed += 1;
+    }
+  }
+  toast(failed
+    ? t('lib.exportPartial', { done, failed })
+    : tN('lib.exportedN', done), 4000);
+}
+
+async function removeSelected(keys) {
+  let loose = 0;
+  let files = 0;
+  for (const key of keys) {
+    if (key.startsWith('p:')) {
+      await removeLocal(key.slice(2));
+      dropPhotoFromMemory(key.slice(2));
+      loose += 1;
+    } else {
+      libHidden[hiddenKey(key.slice(2))] = Date.now();
+      files += 1;
+    }
+  }
+  saveLibHidden();
+  lib.sel.clear();
+  resort();
+  buildFilmstrip();
+  updateStatus();
+  renderLibrary();
+  toast(files && !loose ? tN('lib.hiddenN', files) : tN('lib.removedN', loose + files), 3800);
+}
+
+async function deleteSelected(keys) {
+  const inFolder = lib.stack.length > 0;
+  const fileKeys = keys.filter((k) => k.startsWith('f:'));
+  const looseKeys = keys.filter((k) => k.startsWith('p:'));
+  let size = 0;
+  for (const key of keys) {
+    if (key.startsWith('p:')) {
+      const p = photoById(key.slice(2));
+      size += p?.size || 0;
+    } else if (inFolder) {
+      const entry = lib.files.find((f) => f.name === key.slice(2));
+      if (entry) {
+        try { size += (await entry.handle.getFile()).size; } catch { /* ignore */ }
+      }
+    }
+  }
+  const dest = inFolder
+    ? t('lib.deleteDestDisk', { name: lib.stack.map((s) => s.name).join(' / ') })
+    : t('lib.deleteDestBrowser');
+  openModal(`<h3>${t('lib.deleteTitle')}</h3>
+    <div class="fin-stats">
+      <div class="fin-stat"><b>${keys.length}</b><span>${t('lib.photoWord')}</span></div>
+      <div class="fin-stat"><b>${esc(fmtBytes(size))}</b><span>${t('lib.sizeWord')}</span></div>
+    </div>
+    <p class="mnote">${esc(dest)}</p>
+    <p class="mnote warn">${t('lib.deleteNote')}</p>
+    <div class="fin-row"><input id="ld-confirm" class="fin-name" placeholder="${esc(t('fin.confirmPh'))}" autocomplete="off" spellcheck="false" aria-label="DELETE"></div>
+    <div class="fin-actions">
+      <button class="tbtn" id="ld-cancel">${t('lib.cancel')}</button>
+      <button class="tbtn danger" id="ld-go" disabled>${t('lib.deleteGo')}</button>
+    </div>`);
+  const input = $('#ld-confirm');
+  const go = $('#ld-go');
+  input.addEventListener('input', () => {
+    input.value = input.value.toUpperCase();
+    go.disabled = input.value !== 'DELETE';
+  });
+  input.focus();
+  $('#ld-cancel').onclick = closeModal;
+  go.onclick = async () => {
+    go.disabled = true;
+    let done = 0;
+    const errs = [];
+    if (fileKeys.length) {
+      const dir = lib.stack[lib.stack.length - 1]?.handle;
+      if (!dir || !(await ensurePermission(dir, 'readwrite'))) {
+        toast(t('lib.needPerm'), 3600);
+        closeModal();
+        return;
+      }
+      for (const key of fileKeys) {
+        try {
+          await dir.removeEntry(key.slice(2));
+          libHidden[hiddenKey(key.slice(2))] = Date.now();
+          done += 1;
+        } catch (err) {
+          console.warn('Delete failed', err);
+          errs.push(key);
+        }
+      }
+      saveLibHidden();
+    }
+    for (const key of looseKeys) {
+      try {
+        await removeLocal(key.slice(2));
+        dropPhotoFromMemory(key.slice(2));
+        done += 1;
+      } catch (err) {
+        console.warn('Delete failed', err);
+        errs.push(key);
+      }
+    }
+    lib.sel.clear();
+    closeModal();
+    resort();
+    renderStages();
+    buildFilmstrip();
+    updateStatus();
+    if (lib.stack.length) await loadFolderContents();
+    renderLibrary();
+    toast(errs.length
+      ? t('lib.deletePartial', { done, failed: errs.length })
+      : tN('lib.deletedN', done), 4200);
+  };
 }
 
 let thumbObserver = null;
@@ -1856,7 +2907,44 @@ async function pumpThumbs() {
   pumpThumbs();
 }
 
+let folderHoverEl = null;
+
+function cancelFolderHover() {
+  clearTimeout(lib.hoverTimer);
+  lib.hoverTimer = 0;
+  if (folderHoverEl) {
+    folderHoverEl.remove();
+    folderHoverEl = null;
+  }
+}
+
+function scheduleFolderHover(card) {
+  cancelFolderHover();
+  const url = lib.covers.get(card.dataset.fid);
+  if (!url) return;
+  lib.hoverTimer = window.setTimeout(() => {
+    const r = card.getBoundingClientRect();
+    const el = document.createElement('div');
+    el.className = 'fhover';
+    el.innerHTML = `<img src="${url}" alt="">`;
+    document.body.append(el);
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    let x = r.left + r.width / 2 - w / 2;
+    let y = r.bottom + 10;
+    if (y + h > window.innerHeight - 8) y = r.top - h - 10;
+    el.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
+    el.style.top = `${Math.max(8, y)}px`;
+    if (!card.isConnected) {
+      el.remove();
+      return;
+    }
+    folderHoverEl = el;
+  }, 420);
+}
+
 async function enterFolder(handle, name, rootId) {
+  lib.sel.clear();
   if (!(await ensurePermission(handle, 'read'))) {
     toast(t('lib.needPerm'), 3200);
     return;
@@ -1873,6 +2961,7 @@ async function enterFolder(handle, name, rootId) {
 async function enterSub(handle) {
   const root = lib.stack[0];
   if (!root) return;
+  lib.sel.clear();
   lib.queue = [];
   lib.thumbs.clear();
   lib.stack.push({ id: root.id, name: handle.name, handle });
@@ -1897,6 +2986,7 @@ async function loadFolderContents() {
 }
 
 async function goCrumb(index) {
+  lib.sel.clear();
   if (index < 0) {
     clearLibUrls();
     lib.queue = [];
@@ -2116,45 +3206,49 @@ function openFolderMenu(id) {
     </div>`);
   $('#fm-cancel').onclick = closeModal;
   $('#fm-open').onclick = () => { closeModal(); openRegisteredFolder(id); };
-  $('#fm-rename').onclick = () => {
-    openModal(`<h3>${t('lib.rename')}</h3>
-      <p class="mnote">${t('lib.renameNote')}</p>
-      <div class="fin-row"><input id="fr-name" class="fin-name" value="${esc(f.name)}" spellcheck="false" aria-label="${t('lib.rename')}"></div>
-      <div class="fin-actions">
-        <button class="tbtn" id="fr-cancel">${t('lib.cancel')}</button>
-        <button class="tbtn primary" id="fr-go">${t('lib.renameGo')}</button>
-      </div>`);
-    $('#fr-cancel').onclick = closeModal;
-    $('#fr-go').onclick = async () => {
-      const name = $('#fr-name').value.trim().slice(0, 80);
-      if (!name) return;
-      f.name = name;
-      try { await putFolder({ id: f.id, name: f.name, handle: f.handle, addedAt: f.addedAt }); } catch { /* ignore */ }
-      closeModal();
-      lib.folders.sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
-      renderLibrary();
-    };
+  $('#fm-rename').onclick = () => renameFolderDialog(f);
+  $('#fm-forget').onclick = () => forgetFolderDialog(f);
+}
+
+function renameFolderDialog(f) {
+  openModal(`<h3>${t('lib.rename')}</h3>
+    <p class="mnote">${t('lib.renameNote')}</p>
+    <div class="fin-row"><input id="fr-name" class="fin-name" value="${esc(f.name)}" spellcheck="false" aria-label="${t('lib.rename')}"></div>
+    <div class="fin-actions">
+      <button class="tbtn" id="fr-cancel">${t('lib.cancel')}</button>
+      <button class="tbtn primary" id="fr-go">${t('lib.renameGo')}</button>
+    </div>`);
+  $('#fr-cancel').onclick = closeModal;
+  $('#fr-go').onclick = async () => {
+    const name = $('#fr-name').value.trim().slice(0, 80);
+    if (!name) return;
+    f.name = name;
+    try { await putFolder({ id: f.id, name: f.name, handle: f.handle, addedAt: f.addedAt }); } catch { /* ignore */ }
+    closeModal();
+    lib.folders.sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+    renderLibrary();
   };
-  $('#fm-forget').onclick = () => {
-    openModal(`<h3>${esc(f.name)}</h3>
-      <p class="mnote">${t('lib.forgetNote')}</p>
-      <div class="fin-actions">
-        <button class="tbtn" id="ff-cancel">${t('lib.cancel')}</button>
-        <button class="tbtn primary" id="ff-go">${t('lib.forgetGo')}</button>
-      </div>`);
-    $('#ff-cancel').onclick = closeModal;
-    $('#ff-go').onclick = async () => {
-      try { await removeFolderLocal(f.id); } catch { /* ignore */ }
-      lib.folders = lib.folders.filter((x) => x.id !== f.id);
-      lib.counts.delete(f.id);
-      if (lib.covers.has(f.id)) {
-        URL.revokeObjectURL(lib.covers.get(f.id));
-        lib.covers.delete(f.id);
-      }
-      closeModal();
-      toast(t('lib.forgot'), 2200);
-      renderLibrary();
-    };
+}
+
+function forgetFolderDialog(f) {
+  openModal(`<h3>${esc(f.name)}</h3>
+    <p class="mnote">${t('lib.forgetNote')}</p>
+    <div class="fin-actions">
+      <button class="tbtn" id="ff-cancel">${t('lib.cancel')}</button>
+      <button class="tbtn primary" id="ff-go">${t('lib.forgetGo')}</button>
+    </div>`);
+  $('#ff-cancel').onclick = closeModal;
+  $('#ff-go').onclick = async () => {
+    try { await removeFolderLocal(f.id); } catch { /* ignore */ }
+    lib.folders = lib.folders.filter((x) => x.id !== f.id);
+    lib.counts.delete(f.id);
+    if (lib.covers.has(f.id)) {
+      URL.revokeObjectURL(lib.covers.get(f.id));
+      lib.covers.delete(f.id);
+    }
+    closeModal();
+    toast(t('lib.forgot'), 2200);
+    renderLibrary();
   };
 }
 
@@ -3350,7 +4444,7 @@ function makePanelGroup(key, title, headExtra = '') {
     el.classList.toggle('collapsed', now);
     toggle.classList.toggle('closed', now);
     toggle.setAttribute('aria-expanded', String(!now));
-    if (!now && key === 'curve') requestAnimationFrame(drawCurve);
+    if (!now && key === 'curve') requestAnimationFrame(() => refreshCurveHistogram(true));
   });
   return { el, body: el.querySelector('.grp-body') };
 }
@@ -3359,6 +4453,79 @@ let curveCv = null;
 let curveDrag = -1;
 let curveChannel = 'rgb';
 let curveTabs = null;
+let curveHist = null;
+let histCanvas = null;
+let histStamp = 0;
+
+function sampleHistogram() {
+  const src = els.canvas;
+  if (!src || !src.width || !src.height) return null;
+  const W = 160;
+  const H = 100;
+  if (!histCanvas) histCanvas = document.createElement('canvas');
+  histCanvas.width = W;
+  histCanvas.height = H;
+  const cx = histCanvas.getContext('2d', { willReadFrequently: true });
+  cx.clearRect(0, 0, W, H);
+  cx.drawImage(src, 0, 0, W, H);
+  let data;
+  try {
+    data = cx.getImageData(0, 0, W, H).data;
+  } catch {
+    return null;
+  }
+  const r = new Float32Array(256);
+  const g = new Float32Array(256);
+  const b = new Float32Array(256);
+  for (let i = 0; i < data.length; i += 4) {
+    r[data[i]] += 1;
+    g[data[i + 1]] += 1;
+    b[data[i + 2]] += 1;
+  }
+  return { r, g, b };
+}
+
+function refreshCurveHistogram(force = false) {
+  if (!curveCv || !curveCv.isConnected || !curveCv.offsetParent) return;
+  const now = performance.now();
+  if (!force && now - histStamp < 140) return;
+  histStamp = now;
+  const next = sampleHistogram();
+  if (!next) return;
+  curveHist = next;
+  drawCurve();
+}
+
+const HIST_FILL = { r: 'rgba(255, 94, 94,', g: 'rgba(84, 205, 112,', b: 'rgba(96, 152, 255,' };
+
+function drawHistogram(ctx, w, h) {
+  const channels = curveChannel === 'rgb' ? ['r', 'g', 'b'] : [curveChannel];
+  ctx.save();
+  ctx.globalCompositeOperation = curveChannel === 'rgb' ? 'lighter' : 'source-over';
+  for (const ch of channels) {
+    const bins = curveHist[ch];
+    let max = 0;
+    for (let i = 0; i < 256; i += 1) if (bins[i] > max) max = bins[i];
+    if (!max) continue;
+    const path = new Path2D();
+    path.moveTo(0, h);
+    for (let i = 0; i < 256; i += 1) {
+      const v = (bins[Math.max(0, i - 1)] + 2 * bins[i] + bins[Math.min(255, i + 1)]) / 4;
+      const a = Math.min(1, v / max) ** 0.55;
+      path.lineTo((i / 255) * w, h - a * (h - 5));
+    }
+    path.lineTo(w, h);
+    path.closePath();
+    ctx.fillStyle = `${HIST_FILL[ch]}${curveChannel === 'rgb' ? '0.34)' : '0.42)'}`;
+    ctx.fill(path);
+    if (curveChannel !== 'rgb') {
+      ctx.strokeStyle = `${HIST_FILL[ch]}0.8)`;
+      ctx.lineWidth = 1;
+      ctx.stroke(path);
+    }
+  }
+  ctx.restore();
+}
 
 function curvePointAt(e, cv) {
   const r = cv.getBoundingClientRect();
@@ -3393,6 +4560,7 @@ function drawCurve() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#0c0e11';
   ctx.fillRect(0, 0, cssW, cssH);
+  if (curveHist) drawHistogram(ctx, cssW, cssH);
   ctx.strokeStyle = '#1d2127';
   ctx.lineWidth = 1;
   for (let i = 1; i < 4; i++) {
@@ -3538,6 +4706,7 @@ function buildCurveGroup() {
     drawCurve();
   });
   drawCurve();
+  requestAnimationFrame(() => refreshCurveHistogram(true));
 }
 
 function setMix(dim, value) {
@@ -3923,6 +5092,7 @@ async function enterEdit(id) {
   if (!p) return;
   state.preview = null;
   state.view = 'edit';
+  if (cull.cine) setCine(false);
   state.current = id;
   state.selected = id;
   cull.view = 'grid';
@@ -4023,13 +5193,19 @@ async function exportPhoto() {
 }
 
 /* ---------------------------------------------------- before/after video */
-function videoCodecList() {
+function videoCodecList(format, width, height) {
+  if (format === 'mp4') {
+    // 1080p frames exceed level 3.1's 3600 macroblocks, even at 1:1.
+    const mbs = Math.ceil(width / 16) * Math.ceil(height / 16);
+    const lvl = mbs > 3600 ? '28' : '1F';
+    return [`avc1.6400${lvl}`, `avc1.4D40${lvl}`, `avc1.42E0${lvl}`, 'avc1.64001F', 'avc1.42E01F'];
+  }
   return ['vp09.00.10.08', 'vp8'];
 }
 
-async function pickVideoCodec(width, height, bitrate, framerate) {
+async function pickVideoCodec(format, width, height, bitrate, framerate) {
   if (typeof VideoEncoder !== 'function' || typeof VideoFrame !== 'function') return null;
-  for (const codec of videoCodecList()) {
+  for (const codec of videoCodecList(format, width, height)) {
     try {
       const res = await VideoEncoder.isConfigSupported({ codec, width, height, bitrate, framerate });
       if (res.supported) return codec;
@@ -4070,42 +5246,67 @@ function drawBATag(ctx, text, x, y, size, align) {
   ctx.restore();
 }
 
-function drawBAFrame(ctx, before, after, w, h, p, tagBefore, tagAfter) {
-  const x = Math.round(p * w);
-  ctx.drawImage(after, 0, 0);
-  if (x > 0) {
+function drawBAFrame(ctx, before, after, w, h, p, vertical, tagBefore, tagAfter) {
+  ctx.drawImage(after, 0, 0, w, h);
+  const pos = Math.round(p * (vertical ? h : w));
+  if (pos > 0) {
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, 0, x, h);
+    if (vertical) ctx.rect(0, 0, w, pos);
+    else ctx.rect(0, 0, pos, h);
     ctx.clip();
-    ctx.drawImage(before, 0, 0);
+    ctx.drawImage(before, 0, 0, w, h);
     ctx.restore();
   }
-  const size = Math.max(18, Math.round(h * 0.034));
-  drawBATag(ctx, tagBefore, size * 0.9, h - size * 0.9, size, 'left');
-  drawBATag(ctx, tagAfter, w - size * 0.9, h - size * 0.9, size, 'right');
   ctx.save();
   ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-  ctx.fillRect(x - 1, 0, 2, h);
-  const r = Math.max(11, Math.round(h * 0.021));
+  if (vertical) ctx.fillRect(0, pos - 1, w, 2);
+  else ctx.fillRect(pos - 1, 0, 2, h);
+  const cx = vertical ? w / 2 : pos;
+  const cy = vertical ? pos : h / 2;
+  const r = Math.max(14, Math.round(Math.min(w, h) * 0.016));
   ctx.beginPath();
-  ctx.arc(x, h / 2, r, 0, Math.PI * 2);
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(12, 13, 15, 0.6)';
   ctx.fill();
   ctx.lineWidth = Math.max(2, Math.round(h * 0.0026));
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
   ctx.stroke();
   ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
   for (const dir of [-1, 1]) {
     ctx.beginPath();
-    ctx.moveTo(x + dir * r * 0.46, h / 2 - r * 0.34);
-    ctx.lineTo(x + dir * r * 0.16, h / 2);
-    ctx.lineTo(x + dir * r * 0.46, h / 2 + r * 0.34);
+    if (vertical) {
+      ctx.moveTo(cx - r * 0.34, cy + dir * r * 0.46);
+      ctx.lineTo(cx, cy + dir * r * 0.16);
+      ctx.lineTo(cx + r * 0.34, cy + dir * r * 0.46);
+    } else {
+      ctx.moveTo(cx + dir * r * 0.46, cy - r * 0.34);
+      ctx.lineTo(cx + dir * r * 0.16, cy);
+      ctx.lineTo(cx + dir * r * 0.46, cy + r * 0.34);
+    }
     ctx.lineWidth = Math.max(2, Math.round(h * 0.0032));
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
     ctx.stroke();
   }
   ctx.restore();
+  const size = Math.max(18, Math.round(h * 0.03));
+  drawBATag(ctx, tagBefore, size * 0.9, size * 0.95, size, 'left');
+  drawBATag(ctx, tagAfter, w - size * 0.9, size * 0.95, size, 'right');
+}
+
+function drawVideoOverlays(ctx, w, h, watermark, presetName) {
+  const pad = Math.round(Math.min(w, h) * 0.038);
+  if (presetName) {
+    drawBATag(ctx, presetName, pad, h - pad, Math.max(16, Math.round(h * 0.026)), 'left');
+  }
+  if (watermark && watermark.width) {
+    const mw = Math.min(w * 0.18, (h * 0.11 * watermark.width) / watermark.height);
+    const mh = (mw * watermark.height) / watermark.width;
+    ctx.save();
+    ctx.globalAlpha = 0.92;
+    ctx.drawImage(watermark, w - pad - mw, h - pad - mh, mw, mh);
+    ctx.restore();
+  }
 }
 
 /* Minimal WebM (EBML) writer: VP8/VP9 video track, one cluster per keyframe. */
@@ -4214,21 +5415,120 @@ function muxWebm({ width, height, codec, fps, durationMs, clusters }) {
   return new Blob([ebml, segment], { type: 'video/webm' });
 }
 
-async function encodeBeforeAfterVideo(p, { seconds, longEdge }, onProgress, isCancelled) {
+/* Minimal non-fragmented MP4 (ISO BMFF) writer: one AVC1 video track.
+   Expects AVCC samples (length-prefixed NAL units) and the encoder's avcC
+   description, so the result opens in QuickTime/Safari/Chrome/editors. */
+function mp4u16(n) {
+  return Uint8Array.of((n >> 8) & 255, n & 255);
+}
+function mp4u32(n) {
+  return Uint8Array.of((n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
+}
+function mp4fourcc(s) {
+  return Uint8Array.of(s.charCodeAt(0), s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3));
+}
+function mp4box(type, ...parts) {
+  const payload = joinBytes(parts);
+  return joinBytes([mp4u32(payload.length + 8), mp4fourcc(type), payload]);
+}
+function mp4full(type, version, flags, ...parts) {
+  return mp4box(type, Uint8Array.of(version, (flags >>> 16) & 255, (flags >>> 8) & 255, flags & 255), ...parts);
+}
+const MP4_MATRIX = joinBytes([
+  mp4u32(0x00010000), mp4u32(0), mp4u32(0),
+  mp4u32(0), mp4u32(0x00010000), mp4u32(0),
+  mp4u32(0), mp4u32(0), mp4u32(0x40000000),
+]);
+
+function muxMp4({ width, height, fps, samples, description }) {
+  const timescale = 90000;
+  const delta = Math.round(timescale / fps);
+  const mediaDur = delta * samples.length;
+  const movieMs = Math.round((samples.length * 1000) / fps);
+  const ftyp = mp4box('ftyp', mp4fourcc('isom'), mp4u32(512), mp4fourcc('isom'), mp4fourcc('iso2'), mp4fourcc('avc1'), mp4fourcc('mp41'));
+  const mdatPayload = joinBytes(samples.map((s) => s.data));
+  if (mdatPayload.length + 8 > 0xFFFFFFFF) throw new Error('Video exceeds the 4 GB MP4 limit');
+  const offsetBase = ftyp.length + 8;
+  let cursor = offsetBase;
+  const offsets = samples.map((s) => {
+    const at = cursor;
+    cursor += s.data.length;
+    if (at > 0xFFFFFFFF) throw new Error('Video exceeds the 4 GB MP4 limit');
+    return at;
+  });
+  const avc1 = mp4box('avc1',
+    new Uint8Array(6), mp4u16(1), new Uint8Array(16),
+    mp4u16(width), mp4u16(height),
+    mp4u32(0x00480000), mp4u32(0x00480000),
+    mp4u32(0), mp4u16(1), new Uint8Array(32),
+    mp4u16(0x0018), mp4u16(0xFFFF),
+    mp4box('avcC', description));
+  const stsd = mp4full('stsd', 0, 0, mp4u32(1), avc1);
+  const stts = mp4full('stts', 0, 0, mp4u32(1), mp4u32(samples.length), mp4u32(delta));
+  const keyIdx = [];
+  samples.forEach((s, i) => { if (s.key) keyIdx.push(i + 1); });
+  const stssParts = keyIdx.length && keyIdx.length < samples.length
+    ? [mp4full('stss', 0, 0, mp4u32(keyIdx.length), ...keyIdx.map(mp4u32))]
+    : [];
+  const stsc = mp4full('stsc', 0, 0, mp4u32(1), mp4u32(1), mp4u32(1), mp4u32(1));
+  const stsz = mp4full('stsz', 0, 0, mp4u32(0), mp4u32(samples.length), ...samples.map((s) => mp4u32(s.data.length)));
+  const stco = mp4full('stco', 0, 0, mp4u32(offsets.length), ...offsets.map(mp4u32));
+  const stbl = mp4box('stbl', stsd, stts, ...stssParts, stsc, stsz, stco);
+  const vmhd = mp4full('vmhd', 0, 1, mp4u16(0), mp4u16(0), mp4u16(0), mp4u16(0));
+  const dinf = mp4box('dinf', mp4full('dref', 0, 0, mp4u32(1), mp4full('url ', 0, 1)));
+  const minf = mp4box('minf', vmhd, dinf, stbl);
+  const hdlr = mp4full('hdlr', 0, 0, mp4u32(0), mp4fourcc('vide'), mp4u32(0), mp4u32(0), mp4u32(0), new TextEncoder().encode('VideoHandler\0'));
+  const mdhd = mp4full('mdhd', 0, 0, mp4u32(0), mp4u32(0), mp4u32(timescale), mp4u32(mediaDur), mp4u16(0x55C4), mp4u16(0));
+  const mdia = mp4box('mdia', mdhd, hdlr, minf);
+  const tkhd = mp4full('tkhd', 0, 3,
+    mp4u32(0), mp4u32(0), mp4u32(1), mp4u32(0), mp4u32(movieMs),
+    mp4u32(0), mp4u32(0), mp4u16(0), mp4u16(0), mp4u16(0), mp4u16(0),
+    MP4_MATRIX, mp4u32(width * 65536), mp4u32(height * 65536));
+  const trak = mp4box('trak', tkhd, mdia);
+  const mvhd = mp4full('mvhd', 0, 0,
+    mp4u32(0), mp4u32(0), mp4u32(1000), mp4u32(movieMs),
+    mp4u32(0x00010000), mp4u16(0x0100), mp4u16(0),
+    mp4u32(0), mp4u32(0), MP4_MATRIX,
+    mp4u32(0), mp4u32(0), mp4u32(0), mp4u32(0), mp4u32(0), mp4u32(0),
+    mp4u32(2));
+  const moov = mp4box('moov', mvhd, trak);
+  return new Blob([ftyp, mp4u32(mdatPayload.length + 8), mp4fourcc('mdat'), mdatPayload, moov], { type: 'video/mp4' });
+}
+
+const VIDEO_FRAMES = { '16:9': [1920, 1080], '9:16': [1080, 1920], '4:5': [1080, 1350], '1:1': [1080, 1080] };
+
+async function encodeBeforeAfterVideo(p, { seconds, aspect = 'orig', wipe = 'h', format = 'mp4', watermark = null, presetName = '' }, onProgress, isCancelled) {
   const img = await loadImage(p.originalUrl && !p.raw ? p.originalUrl : p.large);
   const edit = ensureEdit(p.id);
   const base = cropSource(img, normCrop(edit.crop));
-  const scale = Math.min(1, longEdge / Math.max(base.width, base.height));
-  const vw = Math.max(2, Math.round((base.width * scale) / 2) * 2);
-  const vh = Math.max(2, Math.round((base.height * scale) / 2) * 2);
   const fps = 30;
-  const bitrate = Math.min(18_000_000, Math.max(2_000_000, Math.round(vw * vh * fps * 0.09)));
-  const codec = await pickVideoCodec(vw, vh, bitrate, fps);
-  if (!codec) throw Object.assign(new Error(t('video.noCodec')), { code: 'NOCODEC' });
+  const fixed = VIDEO_FRAMES[aspect];
+  let vw;
+  let vh;
+  let framed = base;
+  if (fixed) {
+    [vw, vh] = fixed;
+    const s = Math.max(vw / base.width, vh / base.height);
+    const sw = vw / s;
+    const sh = vh / s;
+    framed = document.createElement('canvas');
+    framed.width = vw;
+    framed.height = vh;
+    const fctx = framed.getContext('2d', { alpha: false });
+    fctx.imageSmoothingQuality = 'high';
+    fctx.drawImage(base, (base.width - sw) / 2, (base.height - sh) / 2, sw, sh, 0, 0, vw, vh);
+  } else {
+    const scale = Math.min(1, 1080 / Math.max(base.width, base.height));
+    vw = Math.max(2, Math.round((base.width * scale) / 2) * 2);
+    vh = Math.max(2, Math.round((base.height * scale) / 2) * 2);
+  }
+  const bitrate = Math.min(16_000_000, Math.max(3_000_000, Math.round(vw * vh * fps * (format === 'mp4' ? 0.14 : 0.09))));
+  const codec = await pickVideoCodec(format, vw, vh, bitrate, fps);
+  if (!codec) throw Object.assign(new Error(t(format === 'mp4' ? 'video.noMp4' : 'video.noCodec')), { code: 'NOCODEC' });
 
   const gl = toGL(edit);
-  const after = Renderer.renderTo(base, gl, vw, vh);
-  const before = Renderer.renderTo(base, gl, vw, vh, true);
+  const after = Renderer.renderTo(framed, gl, vw, vh);
+  const before = Renderer.renderTo(framed, gl, vw, vh, true);
   const comp = document.createElement('canvas');
   comp.width = vw;
   comp.height = vh;
@@ -4237,17 +5537,24 @@ async function encodeBeforeAfterVideo(p, { seconds, longEdge }, onProgress, isCa
   const frames = Math.round(seconds * fps);
   const chunks = [];
   let encErr = null;
+  let avcDesc = null;
   const encoder = new VideoEncoder({
-    output: (chunk) => {
+    output: (chunk, meta) => {
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
+      if (format === 'mp4' && !avcDesc && meta?.decoderConfig?.description) {
+        avcDesc = Uint8Array.from(new Uint8Array(meta.decoderConfig.description));
+      }
       chunks.push({ ts: chunk.timestamp, key: chunk.type === 'key', data });
     },
     error: (e) => { encErr = e; },
   });
-  encoder.configure({ codec, width: vw, height: vh, bitrate, framerate: fps });
+  const config = { codec, width: vw, height: vh, bitrate, framerate: fps };
+  if (format === 'mp4') config.avc = { format: 'avc' };
+  encoder.configure(config);
   const tagBefore = t('editor.beforeTag');
   const tagAfter = t('editor.afterTag');
+  const vertical = wipe === 'v';
   let lastKey = -Infinity;
   let cancelled = false;
   try {
@@ -4255,7 +5562,8 @@ async function encodeBeforeAfterVideo(p, { seconds, longEdge }, onProgress, isCa
       if (isCancelled?.()) { cancelled = true; break; }
       if (encErr) throw encErr;
       const tSec = i / fps;
-      drawBAFrame(ctx, before, after, vw, vh, wipeAt(tSec, seconds), tagBefore, tagAfter);
+      drawBAFrame(ctx, before, after, vw, vh, wipeAt(tSec, seconds), vertical, tagBefore, tagAfter);
+      drawVideoOverlays(ctx, vw, vh, watermark, presetName);
       const frame = new VideoFrame(comp, {
         timestamp: Math.round((i * 1e6) / fps),
         duration: Math.round(1e6 / fps),
@@ -4280,6 +5588,18 @@ async function encodeBeforeAfterVideo(p, { seconds, longEdge }, onProgress, isCa
   if (cancelled) return null;
   if (encErr) throw encErr;
 
+  if (format === 'mp4') {
+    if (!avcDesc) throw new Error('Encoder did not provide an avcC description');
+    const blob = muxMp4({
+      width: vw,
+      height: vh,
+      fps,
+      samples: chunks.map((c) => ({ data: c.data, key: c.key })),
+      description: avcDesc,
+    });
+    return { blob, width: vw, height: vh, codec, seconds, format: 'mp4' };
+  }
+
   const clusters = [];
   let cur = null;
   for (const c of chunks) {
@@ -4291,38 +5611,88 @@ async function encodeBeforeAfterVideo(p, { seconds, longEdge }, onProgress, isCa
     cur.frames.push({ rel: ms - cur.time, key: c.key, data: c.data });
   }
   const blob = muxWebm({ width: vw, height: vh, codec, fps, durationMs: Math.round((frames / fps) * 1000), clusters });
-  return { blob, width: vw, height: vh, codec, seconds };
+  return { blob, width: vw, height: vh, codec, seconds, format: 'webm' };
 }
 
-function openVideoExport() {
+async function openVideoExport() {
   if (!state.current) return;
   const p = photoById(state.current);
   if (!p) return;
-  const hasCodec = typeof VideoEncoder === 'function' && typeof VideoFrame === 'function';
+  const hasWebCodecs = typeof VideoEncoder === 'function' && typeof VideoFrame === 'function';
+  const mp4Codec = hasWebCodecs ? await pickVideoCodec('mp4', 1920, 1080, 8_000_000, 30) : null;
+  const webmCodec = hasWebCodecs ? await pickVideoCodec('webm', 1280, 720, 4_000_000, 30) : null;
+  const anyCodec = !!(mp4Codec || webmCodec);
+  const portrait = currentImage ? currentImage.height > currentImage.width : false;
+  const lastPreset = state.lastPreset ? presetById(state.lastPreset) : null;
+  const presetVal = lastPreset ? lastPreset.name.replace(/&/g, '&amp;').replace(/"/g, '&quot;') : '';
   openModal(`<h3>${t('video.title')}</h3>
     <div class="mrow"><label>${t('video.length')}</label><select id="v-len">
-      <option value="4">${t('video.secs', { n: 4 })}</option>
-      <option value="6" selected>${t('video.secs', { n: 6 })}</option>
-      <option value="8">${t('video.secs', { n: 8 })}</option>
+      <option value="5" selected>${t('video.secs', { n: 5 })}</option>
       <option value="10">${t('video.secs', { n: 10 })}</option>
+      <option value="15">${t('video.secs', { n: 15 })}</option>
     </select></div>
-    <div class="mrow"><label>${t('video.size')}</label><select id="v-size">
-      <option value="720">${t('video.longEdge', { n: 720 })}</option>
-      <option value="1080" selected>${t('video.longEdge', { n: 1080 })}</option>
+    <div class="mrow"><label>${t('video.aspect')}</label><select id="v-aspect">
+      <option value="16:9" ${portrait ? '' : 'selected'}>${t('video.aspect169')}</option>
+      <option value="9:16" ${portrait ? 'selected' : ''}>${t('video.aspect916')}</option>
+      <option value="4:5">${t('video.aspect45')}</option>
+      <option value="1:1">${t('video.aspect11')}</option>
+      <option value="orig">${t('video.aspectOrig')}</option>
     </select></div>
+    <div class="mrow"><label>${t('video.wipe')}</label><select id="v-wipe">
+      <option value="h" selected>${t('video.wipeH')}</option>
+      <option value="v">${t('video.wipeV')}</option>
+    </select></div>
+    <div class="mrow"><label>${t('video.format')}</label><select id="v-fmt">
+      <option value="mp4" ${mp4Codec ? 'selected' : 'disabled'}>${t('video.fmtMp4')}</option>
+      <option value="webm" ${!mp4Codec && webmCodec ? 'selected' : ''} ${webmCodec ? '' : 'disabled'}>${t('video.fmtWebm')}</option>
+    </select></div>
+    <div class="mrow"><label>${t('video.wm')}</label>
+      <input type="file" id="v-wm-file" accept="image/png,image/jpeg,image/webp" hidden>
+      <button class="tbtn" id="v-wm-pick">${t('video.wmPick')}</button>
+      <span class="mnote" id="v-wm-name">${t('video.wmNone')}</span>
+      <button class="tbtn" id="v-wm-x" hidden>${t('video.wmClear')}</button>
+    </div>
+    <div class="mrow"><label>${t('video.presetName')}</label>
+      <input type="text" id="v-preset" maxlength="40" placeholder="${t('video.presetPh')}" value="${presetVal}">
+    </div>
+    <p class="mnote" id="v-fmtnote">${mp4Codec ? t('video.noteMp4') : webmCodec ? t('video.noteWebm') : t('video.noCodec')}</p>
     <p class="mnote">${t('video.fps')}</p>
+    <p class="mnote">${t('video.noteCover')} ${t('video.noteNoUpscale')}</p>
     <p class="mnote">${t('video.noteRender')}</p>
-    <p class="mnote">${t('video.noteFormat')}</p>
-    <p class="mnote">${t('video.noteCompat')}</p>
-    <p class="mnote">${t('video.noteNoUpscale')}</p>
-    ${hasCodec ? '' : `<p class="mnote warn">${t('video.noCodec')}</p>`}
     <div class="vprog" id="v-prog" hidden><div class="vbar"><i id="v-bar"></i></div><span id="v-progtxt"></span></div>
     <div class="mrow">
-      <button class="tbtn primary" id="v-go" ${hasCodec ? '' : 'disabled'}>${t('video.go')}</button>
+      <button class="tbtn primary" id="v-go" ${anyCodec ? '' : 'disabled'}>${t('video.go')}</button>
       <button class="tbtn" id="v-cancel" hidden>${t('video.cancel')}</button>
       <button class="tbtn" id="v-close">${t('video.close')}</button>
     </div>`);
   let cancelFlag = false;
+  let wmImg = null;
+  const nameEl = $('#v-wm-name');
+  const clearBtn = $('#v-wm-x');
+  const setWatermark = (file) => {
+    wmImg = null;
+    clearBtn.hidden = true;
+    nameEl.textContent = t('video.wmNone');
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const im = new Image();
+      im.onload = () => {
+        wmImg = im;
+        nameEl.textContent = file.name;
+        clearBtn.hidden = false;
+      };
+      im.onerror = () => { nameEl.textContent = t('video.wmNone'); };
+      im.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  };
+  $('#v-wm-pick').onclick = () => $('#v-wm-file').click();
+  $('#v-wm-file').onchange = (e) => setWatermark(e.target.files[0] || null);
+  clearBtn.onclick = () => { $('#v-wm-file').value = ''; setWatermark(null); };
+  $('#v-fmt').onchange = () => {
+    $('#v-fmtnote').textContent = $('#v-fmt').value === 'mp4' ? t('video.noteMp4') : t('video.noteWebm');
+  };
   $('#v-close').onclick = () => closeModal();
   $('#v-cancel').onclick = () => { cancelFlag = true; };
   $('#v-go').onclick = async () => {
@@ -4341,7 +5711,11 @@ function openVideoExport() {
     try {
       const out = await encodeBeforeAfterVideo(p, {
         seconds: +$('#v-len').value,
-        longEdge: +$('#v-size').value,
+        aspect: $('#v-aspect').value,
+        wipe: $('#v-wipe').value,
+        format: $('#v-fmt').value,
+        watermark: wmImg,
+        presetName: $('#v-preset').value.trim(),
       }, (i, n) => {
         bar.style.width = `${((i / n) * 100).toFixed(1)}%`;
         txt.textContent = t('video.rendering', { i, n });
@@ -4352,7 +5726,7 @@ function openVideoExport() {
         return;
       }
       const mb = (out.blob.size / 1048576).toFixed(1);
-      downloadBlob(out.blob, `${baseFileName(p)}_before-after.webm`);
+      downloadBlob(out.blob, `${baseFileName(p)}_before-after.${out.format === 'mp4' ? 'mp4' : 'webm'}`);
       toast(t('video.exported', { w: out.width, h: out.height, mb }));
       closeModal();
     } catch (err) {
@@ -4434,6 +5808,11 @@ function afterImport(newIds, added, skipped, notStored) {
     else renderGrid();
     updateToolbar();
   }
+  if (state.view === 'library') {
+    lib.sel.clear();
+    lib.stack = [];
+    renderLibrary();
+  }
   buildFilmstrip();
   updateEditTab();
   updateStatus();
@@ -4511,6 +5890,7 @@ function setupImportInputs() {
   const rawExt = '.cr2,.cr3,.nef,.arw,.dng,.raf,.orf,.rw2,.pef,.srw,.3fr,.x3f,.rwl,.nrw';
   fileInput = document.createElement('input');
   fileInput.type = 'file';
+  fileInput.id = 'joy-file-input';
   fileInput.accept = `image/*,${rawExt}`;
   fileInput.multiple = true;
   fileInput.hidden = true;
@@ -4534,6 +5914,7 @@ function setupImportInputs() {
 
 function refreshLanguage() {
   applyI18n(document);
+  buildWsSwatches();
   els.lang.textContent = getLang().toUpperCase();
   els.lang.title = t('lang.switch');
   els.lang.setAttribute('aria-label', t('lang.switch'));
@@ -4638,6 +6019,15 @@ function bindEvents() {
   els.libImport.addEventListener('click', importFolderToLibrary);
   els.libNew.addEventListener('click', createLibraryFolder);
   els.libCache.addEventListener('click', openCacheDialog);
+  els.libImportPhotos.addEventListener('click', () => fileInput?.click());
+  els.libSelAll.addEventListener('click', () => setSelection('all'));
+  els.libSelNone.addEventListener('click', () => setSelection('none'));
+  els.libSelInvert.addEventListener('click', () => setSelection('invert'));
+  els.libSelClear.addEventListener('click', () => { lib.sel.clear(); renderLibrary(); });
+  els.libSelMove.addEventListener('click', () => moveSelected([...lib.sel]));
+  els.libSelExport.addEventListener('click', () => exportSelected([...lib.sel]));
+  els.libSelRemove.addEventListener('click', () => removeSelected([...lib.sel]));
+  els.libSelDel.addEventListener('click', () => deleteSelected([...lib.sel]));
   els.libSearch.addEventListener('input', () => {
     clearTimeout(libSearchTimer);
     libSearchTimer = window.setTimeout(renderLibrary, 140);
@@ -4648,9 +6038,44 @@ function bindEvents() {
   });
   els.libCrumbs.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-crumb]');
-    if (btn) goCrumb(+btn.dataset.crumb);
+    if (!btn) return;
+    if (btn.dataset.crumb === 'back') {
+      goCrumb(lib.stack.length - 2);
+      return;
+    }
+    goCrumb(+btn.dataset.crumb);
+  });
+  els.libGrid.addEventListener('contextmenu', (e) => {
+    const card = e.target.closest('.lib-loose, .lib-photo, .fcard');
+    if (!card) return;
+    e.preventDefault();
+    closeCtxMenu();
+    if (card.classList.contains('lib-loose')) {
+      photoContextMenu(`p:${card.dataset.pid}`, e.clientX, e.clientY);
+      return;
+    }
+    if (card.classList.contains('lib-photo')) {
+      photoContextMenu(`f:${card.dataset.photo}`, e.clientX, e.clientY);
+      return;
+    }
+    if (card.dataset.fid) folderContextMenu(card.dataset.fid, e.clientX, e.clientY);
+    else if (card.dataset.sub) subContextMenu(card.dataset.sub, e.clientX, e.clientY);
   });
   els.libGrid.addEventListener('click', (e) => {
+    closeCtxMenu();
+    const sel = e.target.closest('[data-sel]');
+    if (sel) {
+      e.stopPropagation();
+      selToggle(sel.dataset.sel);
+      return;
+    }
+    const pmenu = e.target.closest('[data-pmenu]');
+    if (pmenu) {
+      e.stopPropagation();
+      const r = pmenu.getBoundingClientRect();
+      photoContextMenu(pmenu.dataset.pmenu, r.left, r.bottom + 4);
+      return;
+    }
     const menu = e.target.closest('[data-menu]');
     if (menu) { openFolderMenu(menu.dataset.menu); return; }
     const open = e.target.closest('[data-open]');
@@ -4661,17 +6086,93 @@ function bindEvents() {
       if (handle) enterSub(handle);
       return;
     }
+    const loose = e.target.closest('.lib-loose');
+    if (loose) {
+      if (e.ctrlKey || e.metaKey) selToggle(`p:${loose.dataset.pid}`);
+      else openPhoto(loose.dataset.pid);
+      return;
+    }
     const photo = e.target.closest('.lib-photo');
     if (photo) {
+      if (e.ctrlKey || e.metaKey) { selToggle(`f:${photo.dataset.photo}`); return; }
       const entry = lib.files.find((f) => f.name === photo.dataset.photo);
       if (entry) openLibraryPhoto(entry);
     }
   });
 
+  els.libGrid.addEventListener('dragstart', (e) => {
+    const card = e.target.closest('.lib-loose');
+    if (!card) return;
+    const keys = lib.sel.has(`p:${card.dataset.pid}`) ? [...lib.sel].filter((k) => k.startsWith('p:')) : [`p:${card.dataset.pid}`];
+    e.dataTransfer.setData('application/x-joy-photos', JSON.stringify(keys));
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  els.libGrid.addEventListener('dragover', (e) => {
+    const card = e.target.closest('.fcard[data-fid]');
+    if (!card || !e.dataTransfer.types.includes('application/x-joy-photos')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    card.classList.add('drop');
+  });
+  els.libGrid.addEventListener('dragleave', (e) => {
+    const card = e.target.closest('.fcard[data-fid]');
+    if (card && !card.contains(e.relatedTarget)) card.classList.remove('drop');
+  });
+  els.libGrid.addEventListener('drop', (e) => {
+    const card = e.target.closest('.fcard[data-fid]');
+    if (!card) {
+      for (const c of els.libGrid.querySelectorAll('.fcard.drop')) c.classList.remove('drop');
+      return;
+    }
+    e.preventDefault();
+    card.classList.remove('drop');
+    let keys = [];
+    try { keys = JSON.parse(e.dataTransfer.getData('application/x-joy-photos') || '[]'); } catch { /* ignore */ }
+    const f = lib.folders.find((x) => x.id === card.dataset.fid);
+    if (f && keys.length) performMove(keys, f);
+  });
+  els.libGrid.addEventListener('pointerover', (e) => {
+    const card = e.target.closest('.fcard[data-fid]');
+    if (!card) return;
+    scheduleFolderHover(card);
+  });
+  els.libGrid.addEventListener('pointerout', (e) => {
+    const card = e.target.closest('.fcard[data-fid]');
+    if (!card || card.contains(e.relatedTarget)) return;
+    cancelFolderHover();
+  });
+  els.libGrid.addEventListener('scroll', cancelFolderHover, { passive: true });
+
+  document.addEventListener('pointerdown', (e) => {
+    if (els.ctxMenu.hidden) return;
+    if (els.ctxMenu.contains(e.target)) return;
+    closeCtxMenu();
+  }, true);
+  window.addEventListener('resize', closeCtxMenu);
+  window.addEventListener('blur', closeCtxMenu);
+
   els.grid.addEventListener('click', (e) => {
     const card = e.target.closest('.card');
     if (!card) return;
     const i = +card.dataset.i;
+    if (e.target.closest('[data-lbl]')) {
+      e.stopPropagation();
+      setLabel(card.dataset.id, e.target.closest('[data-lbl]').dataset.lbl);
+      return;
+    }
+    if (e.target.closest('[data-pick]')) {
+      e.stopPropagation();
+      cull.cursor = i;
+      const id = card.dataset.id;
+      pickAction(id, stageSet(cull.round).has(id) ? 'unmark' : 'pick');
+      return;
+    }
+    if (e.target.closest('[data-reject]')) {
+      e.stopPropagation();
+      cull.cursor = i;
+      pickAction(card.dataset.id, cull.rejects.has(card.dataset.id) ? 'unmark' : 'reject');
+      return;
+    }
     if (e.target.closest('[data-check]')) {
       cull.cursor = i;
       toggle(card.dataset.id);
@@ -4715,6 +6216,27 @@ function bindEvents() {
     const id = list[idx[0]].id;
     closeViewer();
     openPhoto(id);
+  });
+  els.rejectBatch.addEventListener('click', openRejectedDialog);
+  els.labelsBtn.addEventListener('click', openLabelsDialog);
+  els.keysBtn.addEventListener('click', openHelp);
+  els.vSwap.addEventListener('click', swapPinned);
+  els.vStrip.addEventListener('click', toggleStrip);
+  els.vFull.addEventListener('click', () => setCine(!cull.cine));
+  els.vstrip.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-vsc]');
+    if (!b) return;
+    cull.cursor = +b.dataset.vsc;
+    cull.zoom = false;
+    if (cull.pinMode) {
+      cull.pinMode = false;
+      cull.group = false;
+      cull.n = 1;
+    }
+    renderViewer();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && cull.cine) setCine(false);
   });
 
   els.modal.addEventListener('click', (e) => {
@@ -4810,6 +6332,10 @@ function bindEvents() {
   }, true);
 
   document.addEventListener('keydown', (e) => {
+    if (!els.ctxMenu.hidden) {
+      if (e.key === 'Escape') closeCtxMenu();
+      return;
+    }
     if (!els.modal.hidden) {
       if (e.key === 'Escape') closeModal();
       return;
@@ -4819,10 +6345,27 @@ function bindEvents() {
       if (e.key.toLowerCase() === 's' && photos.length) {
         e.preventDefault();
         openSave();
+      } else if (e.key.toLowerCase() === 'z' && state.view === 'cull' && !e.shiftKey) {
+        e.preventDefault();
+        undoLast();
       }
       return;
     }
     if (e.altKey) return;
+    if (e.shiftKey && (e.key === 'W' || e.key === 'w')) {
+      e.preventDefault();
+      cycleWorkspaceBg();
+      return;
+    }
+    if (e.shiftKey && state.view === 'cull' && /^Digit[0-5]$/.test(e.code)) {
+      const id = focusedId();
+      if (id) {
+        e.preventDefault();
+        const n = +e.code.slice(5);
+        setLabel(id, n ? LABEL_COLORS[n - 1][0] : '');
+      }
+      return;
+    }
     if (e.key === '?') {
       e.preventDefault();
       openHelp();
@@ -4868,7 +6411,16 @@ function gridKey(e, list) {
     setCursor(cull.cursor + d);
   } else if (k === ' ') {
     e.preventDefault();
-    toggle(list[cull.cursor].id);
+    openCine();
+  } else if (k === 'p' || k === 'P') {
+    e.preventDefault();
+    pickAction(list[cull.cursor].id, 'pick');
+  } else if (k === 'x' || k === 'X') {
+    e.preventDefault();
+    pickAction(list[cull.cursor].id, 'reject');
+  } else if (k === 'u' || k === 'U') {
+    e.preventDefault();
+    pickAction(list[cull.cursor].id, 'unmark');
   } else if (k === 'Enter') {
     e.preventDefault();
     openViewer(cull.n);
@@ -4885,7 +6437,7 @@ function gridKey(e, list) {
     nextStage();
   } else if (k === 'Delete') {
     e.preventDefault();
-    removeCurrentFromCull();
+    requestDeleteCurrent();
   } else if (k === 'b' || k === 'B' || k === 'Backspace') {
     e.preventDefault();
     prevStage();
@@ -4903,16 +6455,31 @@ function gridKey(e, list) {
 function viewerKey(e, list) {
   const idx = viewIdx();
   const k = e.key;
-  if (k === 'Escape' || k === 'Enter') {
+  if (k === 'Escape') {
+    e.preventDefault();
+    if (cull.cine) setCine(false);
+    else closeViewer();
+  } else if (k === 'Enter') {
     e.preventDefault();
     closeViewer();
+  } else if (k === ' ') {
+    e.preventDefault();
+    setCine(!cull.cine);
   } else if (k === 'ArrowRight' || k === 'ArrowLeft' || k === 'ArrowDown' || k === 'ArrowUp') {
     e.preventDefault();
     vMove(k === 'ArrowRight' || k === 'ArrowDown' ? 1 : -1);
-  } else if (k === ' ') {
+  } else if (k === 'p' || k === 'P') {
     e.preventDefault();
-    if (idx.length === 1) toggle(list[idx[0]].id);
-    else toast(t('viewer.paneKeys'));
+    const id = focusedId();
+    if (id) pickAction(id, 'pick');
+  } else if (k === 'x' || k === 'X') {
+    e.preventDefault();
+    const id = focusedId();
+    if (id) pickAction(id, 'reject');
+  } else if (k === 'u' || k === 'U') {
+    e.preventDefault();
+    const id = focusedId();
+    if (id) pickAction(id, 'unmark');
   } else if (/^[1-4]$/.test(k)) {
     e.preventDefault();
     const i = idx[+k - 1];
@@ -4923,6 +6490,10 @@ function viewerKey(e, list) {
     renderViewer();
   } else if (k === 'z' || k === 'Z') {
     setZoom(!cull.zoom);
+  } else if (k === 't' || k === 'T') {
+    toggleStrip();
+  } else if (k === 's' || k === 'S') {
+    if (cull.pinMode && idx.length === 2) swapPinned();
   } else if (k === 'c' || k === 'C') {
     if (idx.length === 1) togglePin(list[idx[0]].id);
   } else if (k === 'v' || k === 'V') {
@@ -4931,7 +6502,7 @@ function viewerKey(e, list) {
     nextStage();
   } else if (k === 'Delete') {
     e.preventDefault();
-    removeCurrentFromCull();
+    requestDeleteCurrent();
   } else if (k === 'b' || k === 'B' || k === 'Backspace') {
     e.preventDefault();
     prevStage();
@@ -4994,6 +6565,7 @@ function route() {
 /* ------------------------------------------------------------------- boot */
 async function init() {
   applyI18n(document);
+  buildWsSwatches();
   els.lang.textContent = getLang().toUpperCase();
   els.lang.title = t('lang.switch');
   const res = await fetch('assets/data.json');
@@ -5016,6 +6588,7 @@ async function init() {
   } catch (err) {
     console.warn('Library unavailable', err);
   }
+  for (const p of photos) if (libNames[p.id]) p.title = libNames[p.id];
   await loadFoldersIntoLib();
   resort();
   loadCullState();

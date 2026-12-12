@@ -64,6 +64,20 @@ export async function listLocal() {
   }
 }
 
+export async function getLocal(id) {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const req = tx.objectStore(STORE).get(id);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function putLocal(record) {
   const db = await openDB();
   const keyed = { ...record, id: record.id || record.meta?.id };
