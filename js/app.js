@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=27';
-import { createSlider } from './sliders.js?v=27';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=27';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=27';
+import { Renderer } from './gl.js?v=28';
+import { createSlider } from './sliders.js?v=28';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=28';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=28';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=27';
-import { createWheel } from './wheels.js?v=27';
+} from './library.js?v=28';
+import { createWheel } from './wheels.js?v=28';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -210,6 +210,7 @@ const state = {
   ba: 0.5,
   guide: 'thirds',
   cropAspect: 0,
+  preview: null,
 };
 
 const cull = {
@@ -242,7 +243,6 @@ let fileInput = null;
 let folderInput = null;
 
 const edits = readStore('joy.edits.v1', {});
-const importedPresets = readStore('joy.presets.v1', []);
 const LIBMAP_KEY = 'joy.libmap.v1';
 const libmap = readStore(LIBMAP_KEY, {});
 
@@ -465,7 +465,9 @@ function displaySource(edit) {
 function draw() {
   if (!currentImage || !state.current) return;
   getRenderer();
-  const edit = ensureEdit(state.current);
+  const edit = state.preview && state.preview.photo === state.current
+    ? state.preview.edit
+    : ensureEdit(state.current);
   const src = displaySource(edit);
   if (rendererImage !== src) {
     renderer.setImage(src);
@@ -1536,6 +1538,7 @@ function clearLibUrls() {
 }
 
 async function showLibrary() {
+  state.preview = null;
   state.view = 'library';
   els.viewCull.hidden = true;
   els.viewEdit.hidden = true;
@@ -2421,58 +2424,215 @@ function renderFinalizeReport(res, destName) {
   };
 }
 
-/* ------------------------------------------------------------ filters/XMP */
-const allPresets = () => [...BUILTIN_PRESETS, ...importedPresets];
-const presetById = (id) => allPresets().find((p) => p.id === id);
+/* --------------------------------------------------------- presets/XMP */
+const PP_STORE = 'joy.presets.v2';
+const PP_UI_KEY = 'joy.presetsUI.v1';
+const PP_ROW = 30;
+const PP_SRC_LABEL = { builtin: 'pp.builtin', xmp: 'pp.imported', user: 'pp.user' };
+const PP_GROUPS = [
+  { key: 'wb', label: 'pp.g.wb' },
+  { key: 'light', label: 'pp.g.light' },
+  { key: 'color', label: 'pp.g.color' },
+  { key: 'effects', label: 'pp.g.effects' },
+  { key: 'hsl', label: 'pp.g.hsl' },
+  { key: 'grading', label: 'pp.g.grading' },
+  { key: 'crop', label: 'pp.g.crop' },
+];
+const PP_GROUP_NUM = {
+  wb: ['temp', 'tint'],
+  light: ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'],
+  color: ['vibrance', 'saturation', 'bw'],
+  effects: ['vignette', 'grain'],
+};
 
-function presetEdit(preset) {
-  return normalizeEdit(preset.adj);
+const uid = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+const sameEdit = (a, b) => JSON.stringify(normalizeEdit(a)) === JSON.stringify(normalizeEdit(b));
+
+const presetUI = Object.assign(
+  { collapsed: false, cat: '__all', src: '__all', q: '', intensity: 100 },
+  readStore(PP_UI_KEY, {}),
+);
+
+let ppIds = [];
+let ppHover = null;
+let ppMenu = null;
+let ppMenuOff = null;
+let ppScrollRaf = 0;
+let ppSearchTimer = 0;
+
+function loadPresetLib() {
+  const lib = { categories: [], presets: [], recent: [] };
+  const raw = readStore(PP_STORE, null);
+  if (raw && Array.isArray(raw.presets)) {
+    lib.categories = (raw.categories || [])
+      .filter((c) => c && c.id && c.name)
+      .map((c) => ({ id: String(c.id), name: String(c.name), parent: c.parent || null }));
+    const ids = new Set(lib.categories.map((c) => c.id));
+    for (const c of lib.categories) if (c.parent && !ids.has(c.parent)) c.parent = null;
+    lib.presets = raw.presets
+      .filter((p) => p && p.id && p.name && p.adj)
+      .map((p) => ({
+        id: String(p.id),
+        name: String(p.name),
+        adj: p.adj,
+        groups: Array.isArray(p.groups) ? p.groups : null,
+        source: ['builtin', 'xmp', 'user'].includes(p.source) ? p.source : 'user',
+        category: p.category && ids.has(p.category) ? p.category : null,
+        favorite: !!p.favorite,
+        created: Number(p.created) || 0,
+      }));
+    lib.recent = (raw.recent || []).filter((id) => lib.presets.some((p) => p.id === id)).slice(0, 40);
+  } else {
+    for (const p of readStore('joy.presets.v1', [])) {
+      if (!p || !p.name || !p.adj) continue;
+      lib.presets.push({
+        id: p.id || uid('xmp'), name: String(p.name), adj: p.adj, groups: null,
+        source: 'xmp', category: null, favorite: false, created: Date.now(),
+      });
+    }
+  }
+  for (const b of BUILTIN_PRESETS) {
+    const hit = lib.presets.find((p) => p.id === b.id);
+    if (hit) { hit.source = 'builtin'; hit.name = b.name; }
+    else lib.presets.push({
+      id: b.id, name: b.name,
+      adj: b.grading ? { ...b.adj, grading: b.grading } : b.adj,
+      groups: null,
+      source: 'builtin', category: null, favorite: false, created: 0,
+    });
+  }
+  return lib;
 }
 
-function sameEdit(a, b) {
-  return JSON.stringify(normalizeEdit(a)) === JSON.stringify(normalizeEdit(b));
-}
+const presetLib = loadPresetLib();
 
-function savePresets() {
+function savePresetLib() {
   try {
-    localStorage.setItem('joy.presets.v1', JSON.stringify(importedPresets));
+    localStorage.setItem(PP_STORE, JSON.stringify(presetLib));
+  } catch {
+    /* private mode */
+  }
+  try {
+    localStorage.setItem('joy.presets.v1', JSON.stringify(
+      presetLib.presets.filter((p) => p.source === 'xmp')
+        .map((p) => ({ id: p.id, name: p.name, adj: p.adj, xmp: true })),
+    ));
   } catch {
     /* private mode */
   }
 }
 
-let presetInput = null;
+function savePresetUI() {
+  try {
+    localStorage.setItem(PP_UI_KEY, JSON.stringify(presetUI));
+  } catch {
+    /* private mode */
+  }
+}
 
-function renderPresets() {
-  if (!els.presets) return;
-  const edit = state.current ? ensureEdit(state.current) : null;
-  els.presets.innerHTML = allPresets().map((p) => {
-    const on = edit && sameEdit(edit, presetEdit(p));
-    return `<button class="preset ${on ? 'on' : ''}" data-id="${p.id}" title="${esc(p.name)}">${esc(p.name)}${p.xmp ? `<span class="x" data-remove title="${t('presets.remove')}">×</span>` : ''}</button>`;
-  }).join('');
-  updateBatchButton();
+const presetById = (id) => presetLib.presets.find((p) => p.id === id);
+
+function adjFromGroups(edit, groups) {
+  const adj = {};
+  for (const key of groups) {
+    if (PP_GROUP_NUM[key]) {
+      for (const k of PP_GROUP_NUM[key]) adj[k] = k === 'bw' ? !!edit.bw : edit[k];
+    } else if (key === 'hsl') adj.hsl = JSON.parse(JSON.stringify(edit.hsl));
+    else if (key === 'grading') adj.grading = JSON.parse(JSON.stringify(edit.grading));
+    else if (key === 'crop') adj.crop = { ...normCrop(edit.crop) };
+  }
+  return adj;
+}
+
+const mixN = (a, b, f) => (f >= 1 ? b : Math.round((a + (b - a) * f) * 100) / 100);
+const mixInt = (a, b, f) => (f >= 1 ? b : Math.round(a + (b - a) * f));
+function mixHue(a, b, f) {
+  if (f >= 1) return b;
+  const d = ((b - a + 540) % 360) - 180;
+  return Math.round((a + d * f + 360) % 360);
+}
+
+function applyPresetValues(target, adj, intensity = 100, opts = {}) {
+  if (!adj) return target;
+  const f = clamp(intensity, 0, 100) / 100;
+  if (!f) return target;
+  for (const k of NUMERIC_KEYS) {
+    if (Number.isFinite(adj[k])) target[k] = mixN(target[k], adj[k], f);
+  }
+  if (typeof adj.bw === 'boolean' && f >= 1) target.bw = adj.bw;
+  if (adj.hsl) {
+    for (const c of HSL_KEYS) {
+      const v = adj.hsl[c];
+      if (!v) continue;
+      if (Number.isFinite(v.h)) target.hsl[c].h = mixInt(target.hsl[c].h, clamp(v.h, -100, 100), f);
+      if (Number.isFinite(v.s)) target.hsl[c].s = mixInt(target.hsl[c].s, clamp(v.s, -100, 100), f);
+      if (Number.isFinite(v.l)) target.hsl[c].l = mixInt(target.hsl[c].l, clamp(v.l, -100, 100), f);
+    }
+  }
+  if (adj.grading) {
+    const g = adj.grading;
+    for (const name of GRADES) {
+      const v = g[name];
+      if (!v) continue;
+      if (Number.isFinite(v.h)) target.grading[name].h = mixHue(target.grading[name].h, clamp(v.h, 0, 360), f);
+      if (Number.isFinite(v.s)) target.grading[name].s = mixInt(target.grading[name].s, clamp(v.s, 0, 100), f);
+      if (Number.isFinite(v.l)) target.grading[name].l = mixInt(target.grading[name].l, clamp(v.l, -100, 100), f);
+    }
+    if (Number.isFinite(g.blend)) target.grading.blend = mixInt(target.grading.blend, clamp(g.blend, 0, 100), f);
+    if (Number.isFinite(g.balance)) target.grading.balance = mixInt(target.grading.balance, clamp(g.balance, -100, 100), f);
+  }
+  if (adj.crop && f >= 1 && !opts.skipCrop) target.crop = normCrop(adj.crop);
+  return target;
+}
+
+/* hover preview: render-only override, never touches edits/save/history */
+function previewPreset(id, force = false) {
+  if (!state.current || state.cropMode) return;
+  const preset = presetById(id);
+  if (!preset) return;
+  if (!force && state.preview && state.preview.id === id && state.preview.intensity === presetUI.intensity) return;
+  const base = normalizeEdit(JSON.parse(JSON.stringify(ensureEdit(state.current))));
+  applyPresetValues(base, preset.adj, presetUI.intensity, { skipCrop: true });
+  state.preview = { id, photo: state.current, intensity: presetUI.intensity, edit: base };
+  markPreviewRow(id);
+  scheduleRender();
+}
+
+function clearPreview(render = true) {
+  ppHover = null;
+  const had = !!state.preview;
+  state.preview = null;
+  markPreviewRow(null);
+  if (had && render) scheduleRender();
+}
+
+function markPreviewRow(id) {
+  if (!els.ppWin) return;
+  for (const row of els.ppWin.querySelectorAll('.prow')) {
+    row.classList.toggle('prev', row.dataset.id === id);
+  }
+}
+
+function touchRecent(id) {
+  presetLib.recent = [id, ...presetLib.recent.filter((x) => x !== id)].slice(0, 40);
+  savePresetLib();
 }
 
 function usePreset(id) {
   const preset = presetById(id);
   if (!preset || !state.current) return;
-  applyEdit(ensureEdit(state.current), presetEdit(preset));
+  applyPresetValues(ensureEdit(state.current), preset.adj, presetUI.intensity);
   state.lastPreset = id;
+  state.preview = null;
+  ppHover = null;
+  touchRecent(id);
   syncPanel();
   scheduleRender();
   saveSoon();
   renderPresets();
+  updateBatchButton();
   toast(t('toast.filter', { name: preset.name }));
-}
-
-function removePreset(id) {
-  const i = importedPresets.findIndex((p) => p.id === id);
-  if (i < 0) return;
-  const [gone] = importedPresets.splice(i, 1);
-  if (state.lastPreset === id) state.lastPreset = null;
-  savePresets();
-  renderPresets();
-  toast(t('presets.removedName', { name: gone.name }));
 }
 
 function updateBatchButton() {
@@ -2493,10 +2653,9 @@ function applyBatch() {
   if (!preset) { toast(t('toast.noChecks')); return; }
   const set = stageSet(cull.round);
   if (!set.size) { toast(t('toast.noChecks')); return; }
-  const presetValues = presetEdit(preset);
   for (const id of set) {
     ensureEdit(id);
-    applyEdit(edits[id], presetValues);
+    applyPresetValues(edits[id], preset.adj, 100);
   }
   saveStore();
   if (state.current && set.has(state.current)) {
@@ -2506,6 +2665,482 @@ function applyBatch() {
   renderPresets();
   toast(t('toast.applied', { name: preset.name, n: set.size }));
 }
+
+/* categories */
+function categoryDescendants(id) {
+  const set = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const c of presetLib.categories) {
+      if (c.parent && set.has(c.parent) && !set.has(c.id)) { set.add(c.id); grew = true; }
+    }
+  }
+  return set;
+}
+
+function catOptions(selected = null) {
+  const out = [];
+  const walk = (parent, depth) => {
+    const kids = presetLib.categories
+      .filter((c) => c.parent === parent)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    for (const c of kids) {
+      const pad = '&nbsp;&nbsp;'.repeat(depth);
+      const mark = depth ? '↳ ' : '';
+      out.push(`<option value="${esc(c.id)}"${c.id === selected ? ' selected' : ''}>${pad}${mark}${esc(c.name)}</option>`);
+      walk(c.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return out.join('');
+}
+
+function categorySelectHTML(selected, noneLabel = null) {
+  return `<option value=""${selected ? '' : ' selected'}>${esc(noneLabel || t('pp.uncat'))}</option>${catOptions(selected)}`;
+}
+
+function catName(id) {
+  return presetLib.categories.find((c) => c.id === id)?.name || '';
+}
+
+/* list filtering + virtual window */
+function computePresetIds() {
+  const q = presetUI.q.trim().toLowerCase();
+  let list = presetLib.presets;
+  if (presetUI.cat === '__fav') list = list.filter((p) => p.favorite);
+  else if (presetUI.cat === '__recent') list = presetLib.recent.map((id) => presetById(id)).filter(Boolean);
+  else if (presetUI.cat === '__none') {
+    const ids = new Set(presetLib.categories.map((c) => c.id));
+    list = list.filter((p) => !p.category || !ids.has(p.category));
+  } else if (presetUI.cat !== '__all') {
+    const set = categoryDescendants(presetUI.cat);
+    list = list.filter((p) => p.category && set.has(p.category));
+  }
+  if (presetUI.src !== '__all') list = list.filter((p) => p.source === presetUI.src);
+  if (q) list = list.filter((p) => p.name.toLowerCase().includes(q));
+  const sorted = presetUI.cat === '__recent'
+    ? list
+    : [...list].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  return sorted.map((p) => p.id);
+}
+
+function presetRow(p) {
+  if (!p) return '';
+  const on = state.lastPreset === p.id && state.current;
+  const prev = state.preview?.id === p.id;
+  const src = p.source === 'builtin' ? '' : `<span class="psrc">${esc(t(PP_SRC_LABEL[p.source]))}</span>`;
+  return `<div class="prow${on ? ' on' : ''}${prev ? ' prev' : ''}" data-id="${esc(p.id)}">
+    <button class="pstar${p.favorite ? ' fav' : ''}" data-fav aria-label="${t('pp.favToggle')}" title="${t('pp.favToggle')}">${p.favorite ? '★' : '☆'}</button>
+    <button class="pname" title="${esc(p.name)}">${esc(p.name)}</button>
+    ${src}
+    <button class="pmore" data-menu aria-label="${t('pp.actions')}" title="${t('pp.actions')}">⋯</button>
+  </div>`;
+}
+
+function renderPresetWindow() {
+  if (!els.ppWin || !els.ppList) return;
+  const h = els.ppList.clientHeight || 236;
+  const start = Math.max(0, Math.floor(els.ppList.scrollTop / PP_ROW) - 4);
+  const count = Math.ceil(h / PP_ROW) + 8;
+  const slice = ppIds.slice(start, start + count);
+  els.ppWin.style.transform = `translateY(${start * PP_ROW}px)`;
+  els.ppWin.innerHTML = slice.map((id) => presetRow(presetById(id))).join('');
+}
+
+function refreshPresetList() {
+  if (!els.ppWin) return;
+  ppIds = computePresetIds();
+  if (els.ppCount) els.ppCount.textContent = t('pp.count', { n: ppIds.length });
+  if (els.ppSizer) els.ppSizer.style.height = `${ppIds.length * PP_ROW}px`;
+  const maxTop = Math.max(0, ppIds.length * PP_ROW - els.ppList.clientHeight);
+  if (els.ppList.scrollTop > maxTop) els.ppList.scrollTop = maxTop;
+  if (els.ppEmpty) {
+    els.ppEmpty.hidden = ppIds.length > 0;
+    els.ppEmpty.textContent = presetLib.presets.length ? t('pp.emptyFilter') : t('pp.empty');
+    els.ppList.style.height = ppIds.length ? '' : '34px';
+  }
+  if (state.preview && !ppIds.includes(state.preview.id)) clearPreview(false);
+  renderPresetWindow();
+  markPreviewRow(state.preview?.id || null);
+  updateBatchButton();
+}
+
+function syncPresetChrome() {
+  if (!els.ppCat) return;
+  els.ppCat.innerHTML = [
+    `<option value="__all">${t('pp.all')}</option>`,
+    `<option value="__fav">${t('pp.favorite')}</option>`,
+    `<option value="__recent">${t('pp.recent')}</option>`,
+    `<option value="__none">${t('pp.uncat')}</option>`,
+    presetLib.categories.length ? '<option value="__sep" disabled>────────</option>' : '',
+    catOptions(null),
+  ].join('');
+  if (![...els.ppCat.options].some((o) => o.value === presetUI.cat)) presetUI.cat = '__all';
+  els.ppCat.value = presetUI.cat;
+  els.ppSrc.innerHTML = `<option value="__all">${t('pp.srcAll')}</option>
+    <option value="builtin">${t('pp.builtin')}</option>
+    <option value="xmp">${t('pp.imported')}</option>
+    <option value="user">${t('pp.user')}</option>`;
+  els.ppSrc.value = presetUI.src;
+  els.ppSearch.value = presetUI.q;
+  els.ppInt.value = presetUI.intensity;
+  els.ppIntV.textContent = `${presetUI.intensity}%`;
+  els.ppBody.hidden = !!presetUI.collapsed;
+  els.ppToggle.setAttribute('aria-expanded', String(!presetUI.collapsed));
+  els.ppToggle.classList.toggle('closed', !!presetUI.collapsed);
+}
+
+function renderPresets() {
+  if (!els.ppWin) return;
+  syncPresetChrome();
+  refreshPresetList();
+}
+
+/* actions */
+function uniquePresetName(base) {
+  const taken = new Set(presetLib.presets.map((p) => p.name.toLowerCase()));
+  let name = base;
+  let n = 2;
+  while (taken.has(name.toLowerCase())) name = `${base} ${n++}`;
+  return name;
+}
+
+function toggleFavorite(id) {
+  const p = presetById(id);
+  if (!p) return;
+  p.favorite = !p.favorite;
+  savePresetLib();
+  refreshPresetList();
+  toast(p.favorite ? t('pp.favAdded', { name: p.name }) : t('pp.favRemoved', { name: p.name }));
+}
+
+function duplicatePreset(id) {
+  const p = presetById(id);
+  if (!p) return;
+  const copy = {
+    id: uid('u'),
+    name: uniquePresetName(`${p.name} copy`),
+    adj: JSON.parse(JSON.stringify(p.adj)),
+    groups: p.groups ? [...p.groups] : null,
+    source: 'user',
+    category: p.category,
+    favorite: false,
+    created: Date.now(),
+  };
+  presetLib.presets.push(copy);
+  savePresetLib();
+  renderPresets();
+  toast(t('pp.dupDone', { name: copy.name }));
+}
+
+function openRenamePreset(id) {
+  const p = presetById(id);
+  if (!p) return;
+  openModal(`<h3>${t('pp.rename')}</h3>
+    <div class="mrow"><label>${t('cp.name')}</label><input class="pp-namein" id="rn-name" maxlength="48" value="${esc(p.name)}" spellcheck="false"></div>
+    <p class="mnote warn" id="rn-err" hidden></p>
+    <div class="mrow right"><button class="tbtn primary" id="rn-go">${t('pp.save')}</button><button class="tbtn" id="rn-cancel">${t('pp.cancel')}</button></div>`);
+  $('#rn-cancel').onclick = closeModal;
+  $('#rn-go').onclick = () => {
+    const name = $('#rn-name').value.trim().slice(0, 48);
+    if (!name) return;
+    if (presetLib.presets.some((q) => q.id !== id && q.name.toLowerCase() === name.toLowerCase())) {
+      const err = $('#rn-err');
+      err.hidden = false;
+      err.textContent = t('pp.nameTaken');
+      return;
+    }
+    p.name = name;
+    savePresetLib();
+    closeModal();
+    renderPresets();
+    toast(t('pp.renamed', { name }));
+  };
+  setTimeout(() => { $('#rn-name')?.focus(); $('#rn-name')?.select(); }, 30);
+}
+
+function openDeletePreset(id) {
+  const p = presetById(id);
+  if (!p) return;
+  openModal(`<h3>${t('pp.deleteTitle')}</h3>
+    <p class="mnote">${t('pp.deleteMsg', { name: esc(p.name) })}</p>
+    <div class="mrow right"><button class="tbtn danger" id="dp-go">${t('pp.delete')}</button><button class="tbtn" id="dp-cancel">${t('pp.cancel')}</button></div>`);
+  $('#dp-cancel').onclick = closeModal;
+  $('#dp-go').onclick = () => {
+    presetLib.presets = presetLib.presets.filter((q) => q.id !== id);
+    presetLib.recent = presetLib.recent.filter((x) => x !== id);
+    if (state.lastPreset === id) state.lastPreset = null;
+    if (state.preview?.id === id) state.preview = null;
+    savePresetLib();
+    closeModal();
+    renderPresets();
+    scheduleRender();
+    toast(t('pp.deleted', { name: p.name }));
+  };
+}
+
+function openMovePreset(id) {
+  const p = presetById(id);
+  if (!p) return;
+  openModal(`<h3>${t('pp.moveTitle')}</h3>
+    <div class="mrow"><label>${t('pp.cat')}</label><select id="mv-cat">${categorySelectHTML(p.category)}</select></div>
+    <div class="mrow right"><button class="tbtn primary" id="mv-go">${t('pp.move')}</button><button class="tbtn" id="mv-cancel">${t('pp.cancel')}</button></div>`);
+  $('#mv-cancel').onclick = closeModal;
+  $('#mv-go').onclick = () => {
+    p.category = $('#mv-cat').value || null;
+    savePresetLib();
+    closeModal();
+    renderPresets();
+    toast(t('pp.moved', { name: p.name }));
+  };
+}
+
+function openCreatePreset() {
+  if (!state.current) return;
+  const edit = ensureEdit(state.current);
+  const startCat = presetUI.cat.startsWith('__') ? null : presetUI.cat;
+  openModal(`<h3>${t('cp.title')}</h3>
+    <div class="mrow"><label>${t('cp.name')}</label><input class="pp-namein" id="cp-name" maxlength="48" placeholder="${t('cp.namePh')}" spellcheck="false"></div>
+    <div class="mrow"><label>${t('cp.cat')}</label><select id="cp-cat">${categorySelectHTML(startCat)}</select></div>
+    <div class="pp-gh">${t('cp.groups')}<span class="pp-gh-actions"><button class="mini" id="cp-all">${t('cp.selectAll')}</button><button class="mini" id="cp-none">${t('cp.deselectAll')}</button></span></div>
+    <div class="pp-groups">${PP_GROUPS.map((g) => `<label class="pp-g"><input type="checkbox" value="${g.key}" checked><span>${t(g.label)}</span></label>`).join('')}</div>
+    <p class="mnote">${t('cp.note')}</p>
+    <p class="mnote warn" id="cp-err" hidden></p>
+    <div class="mrow right"><button class="tbtn primary" id="cp-go">${t('cp.save')}</button><button class="tbtn" id="cp-cancel">${t('pp.cancel')}</button></div>`);
+  const boxes = () => [...document.querySelectorAll('.pp-groups input')];
+  const showErr = (msg) => { const e = $('#cp-err'); e.hidden = false; e.textContent = msg; };
+  $('#cp-all').onclick = () => boxes().forEach((b) => { b.checked = true; });
+  $('#cp-none').onclick = () => boxes().forEach((b) => { b.checked = false; });
+  $('#cp-cancel').onclick = closeModal;
+  $('#cp-go').onclick = () => {
+    const name = $('#cp-name').value.trim().slice(0, 48);
+    const groups = boxes().filter((b) => b.checked).map((b) => b.value);
+    if (!name) { showErr(t('cp.needName')); return; }
+    if (!groups.length) { showErr(t('cp.needGroup')); return; }
+    if (presetLib.presets.some((p) => p.name.toLowerCase() === name.toLowerCase())) { showErr(t('pp.nameTaken')); return; }
+    const preset = {
+      id: uid('u'),
+      name,
+      adj: adjFromGroups(edit, groups),
+      groups,
+      source: 'user',
+      category: $('#cp-cat').value || null,
+      favorite: false,
+      created: Date.now(),
+    };
+    presetLib.presets.push(preset);
+    savePresetLib();
+    presetUI.cat = preset.category || '__none';
+    presetUI.q = '';
+    savePresetUI();
+    closeModal();
+    if (els.ppList) els.ppList.scrollTop = 0;
+    renderPresets();
+    toast(t('cp.saved', { name }));
+  };
+  setTimeout(() => $('#cp-name')?.focus(), 30);
+}
+
+/* category manager */
+function openCategoryForm({ title, name = '', parent = null, onSave }) {
+  openModal(`<h3>${esc(title)}</h3>
+    <div class="mrow"><label>${t('cc.name')}</label><input class="pp-namein" id="cf-name" maxlength="40" value="${esc(name)}" spellcheck="false"></div>
+    <div class="mrow"><label>${t('cc.parent')}</label><select id="cf-parent"><option value="">${t('cc.parentNone')}</option>${catOptions(parent)}</select></div>
+    <p class="mnote warn" id="cf-err" hidden></p>
+    <div class="mrow right"><button class="tbtn primary" id="cf-go">${t('pp.save')}</button><button class="tbtn" id="cf-cancel">${t('pp.cancel')}</button></div>`);
+  $('#cf-cancel').onclick = () => openCategoryManager();
+  $('#cf-go').onclick = () => {
+    const name = $('#cf-name').value.trim().slice(0, 40);
+    const parentId = $('#cf-parent').value || null;
+    if (!name) return;
+    const clash = presetLib.categories.some((c) =>
+      c.parent === parentId && c.name.toLowerCase() === name.toLowerCase());
+    if (clash) {
+      const err = $('#cf-err');
+      err.hidden = false;
+      err.textContent = t('cc.nameTaken');
+      return;
+    }
+    onSave(name, parentId);
+  };
+  setTimeout(() => $('#cf-name')?.focus(), 30);
+}
+
+function openCategoryManager() {
+  closePresetMenu();
+  const rows = [];
+  const walk = (parent, depth) => {
+    const kids = presetLib.categories
+      .filter((c) => c.parent === parent)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    for (const c of kids) {
+      const count = presetLib.presets.filter((p) => p.category === c.id).length;
+      rows.push(`<div class="cc-row" data-id="${esc(c.id)}" style="--d:${depth}">
+        <span class="cc-name">${esc(c.name)}</span>
+        <span class="cc-count">${count}</span>
+        <button class="cc-act" data-cc="add" title="${t('cc.addChild')}">＋</button>
+        <button class="cc-act" data-cc="rename" title="${t('cc.rename')}">✎</button>
+        <button class="cc-act bad" data-cc="del" title="${t('cc.delete')}">✕</button>
+      </div>`);
+      walk(c.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  openModal(`<h3>${t('cc.title')}</h3>
+    <div class="cc-new">
+      <input class="pp-namein" id="cc-name" maxlength="40" placeholder="${t('cc.newPh')}" spellcheck="false">
+      <select id="cc-parent"><option value="">${t('cc.parentNone')}</option>${catOptions(null)}</select>
+      <button class="tbtn primary" id="cc-add">${t('cc.add')}</button>
+    </div>
+    <p class="mnote warn" id="cc-err" hidden></p>
+    <div class="cc-list">${rows.join('') || `<p class="mnote">${t('cc.empty')}</p>`}</div>
+    <p class="mnote">${t('cc.note')}</p>
+    <div class="mrow right"><button class="tbtn" id="cc-close">${t('pp.close')}</button></div>`);
+  const err = (msg) => { const e = $('#cc-err'); e.hidden = false; e.textContent = msg; };
+  $('#cc-close').onclick = closeModal;
+  $('#cc-add').onclick = () => {
+    const name = $('#cc-name').value.trim().slice(0, 40);
+    const parentId = $('#cc-parent').value || null;
+    if (!name) return;
+    if (presetLib.categories.some((c) => c.parent === parentId && c.name.toLowerCase() === name.toLowerCase())) {
+      err(t('cc.nameTaken'));
+      return;
+    }
+    presetLib.categories.push({ id: uid('cat'), name, parent: parentId });
+    savePresetLib();
+    renderPresets();
+    openCategoryManager();
+  };
+  $('.cc-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-cc]');
+    if (!btn) return;
+    const id = btn.closest('.cc-row').dataset.id;
+    const cat = presetLib.categories.find((c) => c.id === id);
+    if (!cat) return;
+    if (btn.dataset.cc === 'add') {
+      openCategoryForm({
+        title: t('cc.addChild'),
+        parent: id,
+        onSave: (name, parentId) => {
+          presetLib.categories.push({ id: uid('cat'), name, parent: parentId });
+          savePresetLib();
+          renderPresets();
+          openCategoryManager();
+        },
+      });
+    } else if (btn.dataset.cc === 'rename') {
+      openCategoryForm({
+        title: t('cc.rename'),
+        name: cat.name,
+        parent: cat.parent,
+        onSave: (name, parentId) => {
+          cat.name = name;
+          const desc = categoryDescendants(cat.id);
+          if (parentId && desc.has(parentId)) parentId = cat.parent;
+          cat.parent = parentId === cat.id ? cat.parent : parentId;
+          savePresetLib();
+          renderPresets();
+          openCategoryManager();
+        },
+      });
+    } else if (btn.dataset.cc === 'del') {
+      openCategoryDelete(cat);
+    }
+  });
+}
+
+function openCategoryDelete(cat) {
+  const count = presetLib.presets.filter((p) => p.category === cat.id).length;
+  const others = presetLib.categories.filter((c) => c.id !== cat.id);
+  openModal(`<h3>${t('cc.deleteTitle')}</h3>
+    <p class="mnote">${t('cc.deleteMsg', { name: esc(cat.name), n: count })}</p>
+    <div class="mrow"><label>${t('cc.dest')}</label><select id="cd-dest"></select></div>
+    <div class="mrow right"><button class="tbtn danger" id="cd-go">${t('pp.delete')}</button><button class="tbtn" id="cd-cancel">${t('pp.cancel')}</button></div>`);
+  const destSel = $('#cd-dest');
+  const walk = (parent, depth) => {
+    for (const c of others.filter((x) => x.parent === parent).sort((a, b) => a.name.localeCompare(b.name))) {
+      const pad = '&nbsp;&nbsp;'.repeat(depth);
+      destSel.insertAdjacentHTML('beforeend', `<option value="${esc(c.id)}">${pad}${depth ? '↳ ' : ''}${esc(c.name)}</option>`);
+      walk(c.id, depth + 1);
+    }
+  };
+  destSel.innerHTML = `<option value="">${t('pp.uncat')}</option>`;
+  walk(null, 0);
+  $('#cd-cancel').onclick = () => openCategoryManager();
+  $('#cd-go').onclick = () => {
+    const dest = destSel.value || null;
+    for (const p of presetLib.presets) if (p.category === cat.id) p.category = dest;
+    for (const c of presetLib.categories) if (c.parent === cat.id) c.parent = cat.parent;
+    presetLib.categories = presetLib.categories.filter((c) => c.id !== cat.id);
+    if (presetUI.cat === cat.id) presetUI.cat = '__all';
+    savePresetLib();
+    savePresetUI();
+    closeModal();
+    renderPresets();
+    openCategoryManager();
+    toast(t('cc.deleted', { name: cat.name }));
+  };
+}
+
+/* action menu */
+function closePresetMenu() {
+  if (ppMenu) ppMenu.remove();
+  ppMenu = null;
+  if (ppMenuOff) {
+    ppMenuOff();
+    ppMenuOff = null;
+  }
+}
+
+function openPresetMenu(id, anchor) {
+  closePresetMenu();
+  const p = presetById(id);
+  if (!p) return;
+  clearPreview();
+  const r = anchor.getBoundingClientRect();
+  const builtin = p.source === 'builtin';
+  const menu = document.createElement('div');
+  menu.className = 'pmenu';
+  menu.innerHTML = `<div class="pmenu-head">${esc(p.name)}<span>${esc(t(PP_SRC_LABEL[p.source]))}</span></div>
+    <button data-act="apply">${t('pp.apply')}</button>
+    <button data-act="fav">${p.favorite ? t('pp.unfav') : t('pp.fav')}</button>
+    ${builtin ? '' : `<button data-act="rename">${t('pp.rename')}</button>`}
+    <button data-act="dup">${t('pp.dup')}</button>
+    <button data-act="move">${t('pp.move')}</button>
+    ${builtin ? '' : `<button data-act="delete" class="bad">${t('pp.delete')}</button>`}`;
+  document.body.append(menu);
+  const mw = menu.offsetWidth;
+  const mh = menu.offsetHeight;
+  const x = Math.min(Math.max(8, r.right - mw), window.innerWidth - mw - 8);
+  let y = r.bottom + 6;
+  if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 6);
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  ppMenu = menu;
+  const off = () => {
+    document.removeEventListener('pointerdown', onDown, true);
+    document.removeEventListener('keydown', onKey);
+  };
+  ppMenuOff = off;
+  const onDown = (e) => { if (!menu.contains(e.target)) closePresetMenu(); };
+  const onKey = (e) => { if (e.key === 'Escape') closePresetMenu(); };
+  setTimeout(() => document.addEventListener('pointerdown', onDown, true), 0);
+  document.addEventListener('keydown', onKey);
+  menu.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    closePresetMenu();
+    if (act === 'apply') usePreset(id);
+    else if (act === 'fav') toggleFavorite(id);
+    else if (act === 'rename') openRenamePreset(id);
+    else if (act === 'dup') duplicatePreset(id);
+    else if (act === 'move') openMovePreset(id);
+    else if (act === 'delete') openDeletePreset(id);
+  });
+}
+
+let presetInput = null;
 
 async function importXmpFiles(fileList) {
   const files = [...fileList];
@@ -2518,13 +3153,18 @@ async function importXmpFiles(fileList) {
         toast(t('presets.noSettingsName', { file: file.name }));
         continue;
       }
-      let unique = name;
-      let n = 2;
-      const taken = new Set(allPresets().map((p) => p.name.toLowerCase()));
-      while (taken.has(unique.toLowerCase())) unique = `${name} ${n++}`;
-      const preset = { id: `xmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, name: unique, adj, xmp: true };
-      importedPresets.push(preset);
-      savePresets();
+      const preset = {
+        id: uid('xmp'),
+        name: uniquePresetName(name),
+        adj,
+        groups: null,
+        source: 'xmp',
+        category: null,
+        favorite: false,
+        created: Date.now(),
+      };
+      presetLib.presets.push(preset);
+      savePresetLib();
       last = preset;
     } catch (err) {
       console.error(err);
@@ -2688,6 +3328,7 @@ function buildGrading() {
 }
 
 function buildPanel() {
+  closePresetMenu();
   gradeWheel?.destroy();
   gradeWheel = null;
   els.panelScroll.innerHTML = '';
@@ -2698,17 +3339,52 @@ function buildPanel() {
   bwInput = null;
 
   const filters = document.createElement('div');
-  filters.className = 'group';
-  filters.innerHTML = `<h3>${t('panel.groups.filters')}</h3>
-    <div class="presets" id="presets"></div>
-    <div class="preset-row">
-      <button class="mini" id="btn-import-xmp">${t('presets.import')}</button>
-      <button class="mini" id="btn-export-xmp">${t('presets.export')}</button>
+  filters.className = 'group pp';
+  filters.id = 'pp';
+  filters.innerHTML = `<div class="pp-head">
+      <button class="pp-toggle" id="pp-toggle" aria-expanded="true">
+        <span class="pp-chev" aria-hidden="true"></span>
+        <span class="pp-title">${t('pp.title')}</span>
+        <span class="pp-count" id="pp-count"></span>
+      </button>
+      <button class="mini pp-new" id="pp-create" title="${t('pp.create')}" aria-label="${t('pp.create')}">+</button>
     </div>
-    <button class="apply-batch" id="btn-apply-checked" disabled>${t('presets.noPick')}</button>
-    <div class="preset-note">${t('presets.note')}</div>`;
+    <div class="pp-body" id="pp-body">
+      <div class="pp-tools">
+        <input class="pp-search" id="pp-search" type="search" placeholder="${t('pp.searchPh')}" autocomplete="off" spellcheck="false">
+        <div class="pp-selrow">
+          <select id="pp-cat" aria-label="${t('pp.category')}"></select>
+          <select id="pp-src" aria-label="${t('pp.source')}"></select>
+        </div>
+      </div>
+      <div class="pp-list" id="pp-list"><div class="pp-sizer" id="pp-sizer"><div class="pp-win" id="pp-win"></div></div></div>
+      <div class="pp-empty" id="pp-empty" hidden></div>
+      <div class="pp-int">
+        <label for="pp-intensity">${t('pp.intensity')}</label>
+        <input type="range" id="pp-intensity" min="0" max="100" step="5">
+        <span id="pp-int-v">100%</span>
+      </div>
+      <div class="pp-foot">
+        <button class="mini" id="pp-cats">${t('pp.categories')}</button>
+        <button class="mini" id="pp-import">${t('presets.import')}</button>
+        <button class="mini" id="pp-export">${t('presets.export')}</button>
+      </div>
+      <button class="apply-batch" id="btn-apply-checked" disabled>${t('presets.noPick')}</button>
+      <div class="preset-note" id="pp-note">${t('pp.note')}</div>
+    </div>`;
   els.panelScroll.append(filters);
-  els.presets = $('#presets');
+  els.ppToggle = $('#pp-toggle');
+  els.ppBody = $('#pp-body');
+  els.ppCount = $('#pp-count');
+  els.ppSearch = $('#pp-search');
+  els.ppCat = $('#pp-cat');
+  els.ppSrc = $('#pp-src');
+  els.ppList = $('#pp-list');
+  els.ppSizer = $('#pp-sizer');
+  els.ppWin = $('#pp-win');
+  els.ppEmpty = $('#pp-empty');
+  els.ppInt = $('#pp-intensity');
+  els.ppIntV = $('#pp-int-v');
   els.applyChecked = $('#btn-apply-checked');
 
   if (!presetInput) {
@@ -2723,17 +3399,75 @@ function buildPanel() {
       presetInput.value = '';
     });
   }
-  $('#btn-import-xmp').addEventListener('click', () => presetInput.click());
-  $('#btn-export-xmp').addEventListener('click', exportCurrentXmp);
+
+  els.ppToggle.addEventListener('click', () => {
+    presetUI.collapsed = !presetUI.collapsed;
+    savePresetUI();
+    if (presetUI.collapsed) clearPreview();
+    syncPresetChrome();
+    refreshPresetList();
+  });
+  $('#pp-create').addEventListener('click', openCreatePreset);
+  $('#pp-cats').addEventListener('click', openCategoryManager);
+  $('#pp-import').addEventListener('click', () => presetInput.click());
+  $('#pp-export').addEventListener('click', exportCurrentXmp);
   els.applyChecked.addEventListener('click', applyBatch);
-  els.presets.addEventListener('click', (e) => {
-    const chip = e.target.closest('.preset');
-    if (!chip) return;
-    if (e.target.closest('[data-remove]')) {
-      removePreset(chip.dataset.id);
-      return;
-    }
-    usePreset(chip.dataset.id);
+
+  els.ppSearch.addEventListener('input', () => {
+    clearTimeout(ppSearchTimer);
+    ppSearchTimer = setTimeout(() => {
+      presetUI.q = els.ppSearch.value;
+      savePresetUI();
+      refreshPresetList();
+    }, 120);
+  });
+  els.ppCat.addEventListener('change', () => {
+    presetUI.cat = els.ppCat.value;
+    savePresetUI();
+    clearPreview();
+    refreshPresetList();
+  });
+  els.ppSrc.addEventListener('change', () => {
+    presetUI.src = els.ppSrc.value;
+    savePresetUI();
+    clearPreview();
+    refreshPresetList();
+  });
+  els.ppInt.addEventListener('input', () => {
+    presetUI.intensity = clamp(+els.ppInt.value || 0, 0, 100);
+    els.ppIntV.textContent = `${presetUI.intensity}%`;
+    savePresetUI();
+    if (state.preview) previewPreset(state.preview.id, true);
+  });
+
+  els.ppList.addEventListener('scroll', () => {
+    clearPreview();
+    if (ppScrollRaf) return;
+    ppScrollRaf = requestAnimationFrame(() => {
+      ppScrollRaf = 0;
+      renderPresetWindow();
+    });
+  });
+  els.ppWin.addEventListener('pointerover', (e) => {
+    const row = e.target.closest('.prow');
+    if (!row || ppHover === row.dataset.id) return;
+    ppHover = row.dataset.id;
+    previewPreset(row.dataset.id);
+  });
+  els.ppList.addEventListener('pointerleave', () => clearPreview());
+  els.ppWin.addEventListener('click', (e) => {
+    const row = e.target.closest('.prow');
+    if (!row) return;
+    const id = row.dataset.id;
+    if (e.target.closest('[data-fav]')) { toggleFavorite(id); return; }
+    if (e.target.closest('[data-menu]')) { openPresetMenu(id, e.target.closest('[data-menu]')); return; }
+    usePreset(id);
+  });
+  els.ppWin.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.prow');
+    if (!row) return;
+    e.preventDefault();
+    openPresetMenu(row.dataset.id, row.querySelector('.pmore'));
   });
 
   let group = null;
@@ -2834,6 +3568,7 @@ function setTabs(view) {
 async function enterEdit(id) {
   const p = photoById(id);
   if (!p) return;
+  state.preview = null;
   state.view = 'edit';
   state.current = id;
   state.selected = id;
@@ -2876,6 +3611,7 @@ async function enterEdit(id) {
 }
 
 function showCull() {
+  state.preview = null;
   state.view = 'cull';
   els.viewCull.hidden = false;
   els.viewEdit.hidden = true;
