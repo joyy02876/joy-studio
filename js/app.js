@@ -6,7 +6,7 @@ const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars })
 import {
   listLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
-  ensurePermission, permissionState, verifyCopy, storageEstimate,
+  ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
 } from './library.js';
 import { createWheel } from './wheels.js';
 
@@ -125,6 +125,8 @@ const els = {
   pin: $('#btn-pin'),
   pinClear: $('#btn-pin-clear'),
   next: $('#btn-next'),
+  deleteBtn: $('#btn-delete'),
+  vDelete: $('#v-delete'),
   developBtn: $('#btn-develop'),
   count: $('#count'),
   addFiles: $('#btn-add-files'),
@@ -192,6 +194,8 @@ const cull = {
 
 let photos = [];
 let sorted = [];
+const hiddenSamples = new Set(readStore('joy.hidden.v1', []));
+let sampleIds = new Set();
 const sliderEls = new Map();
 const sliderExtras = [];
 let bwInput = null;
@@ -603,6 +607,8 @@ function updateToolbar() {
   els.pin.disabled = cull.pin.length < 2;
   els.next.disabled = stageSet(cull.round).size === 0;
   const list = currentList();
+  els.deleteBtn.disabled = !list.length;
+  if (els.vDelete) els.vDelete.disabled = !list.length;
   if (els.count) els.count.textContent = t('count.showing', { n: list.length, total: poolAt(cull.round).length });
   updateStatus();
   updateBatchButton();
@@ -683,6 +689,52 @@ function fmtTime(p) {
 }
 
 /* ------------------------------------------------------------ cull actions */
+async function removeFromCull(id) {
+  const p = photoById(id);
+  if (!p) return;
+  const name = p.title || p.file || '';
+  photos = photos.filter((x) => x.id !== id);
+  for (const st of cull.stages) st.delete(id);
+  cull.pin = cull.pin.filter((x) => x !== id);
+  if (edits[id]) {
+    delete edits[id];
+    saveStore();
+  }
+  for (const u of [p.thumb, p.originalUrl]) {
+    if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+  }
+  if (state.selected === id) state.selected = null;
+  if (state.current === id) {
+    state.current = null;
+    currentImage = null;
+  }
+  if (sampleIds.has(id)) {
+    hiddenSamples.add(id);
+    try {
+      localStorage.setItem('joy.hidden.v1', JSON.stringify([...hiddenSamples]));
+    } catch { /* private mode */ }
+  }
+  removeLocal(id);
+  persistCull();
+  resort();
+  renderStages();
+  cull.cursor = Math.min(cull.cursor, Math.max(0, currentList().length - 1));
+  if (cull.view === 'viewer') {
+    if (!currentList().length) closeViewer();
+    else renderViewer();
+  } else {
+    renderGrid();
+  }
+  updateToolbar();
+  updateEditTab();
+  toast(t('toast.cullRemoved', { name }));
+}
+
+function removeCurrentFromCull() {
+  const p = currentList()[cull.cursor];
+  if (p) removeFromCull(p.id);
+}
+
 function toggle(id) {
   if (!id) return;
   const st = stageSet(cull.round);
@@ -2852,6 +2904,7 @@ function bindEvents() {
     else folderInput?.click();
   });
   els.finalizeBtn.addEventListener('click', openFinalize);
+  els.deleteBtn.addEventListener('click', removeCurrentFromCull);
   els.lang.addEventListener('click', () => {
     setLang(getLang() === 'fr' ? 'en' : 'fr');
     refreshLanguage();
@@ -2930,6 +2983,7 @@ function bindEvents() {
     renderViewer();
   });
   els.vZoom.addEventListener('click', () => setZoom(!cull.zoom));
+  els.vDelete.addEventListener('click', removeCurrentFromCull);
   els.vDevelop.addEventListener('click', () => {
     const list = currentList();
     const idx = viewIdx();
@@ -3001,7 +3055,7 @@ function bindEvents() {
       if (e.key === 'Escape') closeModal();
       return;
     }
-    if (e.target.closest('input, textarea, select, .slider')) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, .slider')) return;
     if (e.ctrlKey || e.metaKey) {
       if (e.key.toLowerCase() === 's' && photos.length) {
         e.preventDefault();
@@ -3062,6 +3116,9 @@ function gridKey(e, list) {
     openPin();
   } else if (k === 'n' || k === 'N') {
     nextStage();
+  } else if (k === 'Delete') {
+    e.preventDefault();
+    removeCurrentFromCull();
   } else if (k === 'b' || k === 'B' || k === 'Backspace') {
     e.preventDefault();
     prevStage();
@@ -3105,6 +3162,9 @@ function viewerKey(e, list) {
     openPin();
   } else if (k === 'n' || k === 'N') {
     nextStage();
+  } else if (k === 'Delete') {
+    e.preventDefault();
+    removeCurrentFromCull();
   } else if (k === 'b' || k === 'B' || k === 'Backspace') {
     e.preventDefault();
     prevStage();
@@ -3172,7 +3232,10 @@ async function init() {
   const res = await fetch('assets/data.json');
   if (!res.ok) throw new Error(`data.json: HTTP ${res.status}`);
   const data = await res.json();
-  photos = data.photos.map((p) => ({ ...p, time: Date.parse(p.taken) || 0 }));
+  photos = data.photos
+    .filter((p) => !hiddenSamples.has(p.id))
+    .map((p) => ({ ...p, time: Date.parse(p.taken) || 0 }));
+  sampleIds = new Set(data.photos.map((p) => p.id));
   try {
     const recs = await listLocal();
     for (const rec of recs) {

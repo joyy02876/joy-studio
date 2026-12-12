@@ -250,6 +250,9 @@ main { flex: 1; min-height: 0; position: relative; }
 }
 .tbtn:hover { color: var(--fg); border-color: #343944; }
 .tbtn.on { color: #eaf3ff; background: #16222f; border-color: #2f5a86; }
+.tbtn.danger { color: #d99b9b; }
+.tbtn.danger:hover { color: #ffb4b4; background: #221518; border-color: #5a2a30; }
+.tbtn:disabled { opacity: .4; cursor: default; }
 .tbtn.primary { color: #fff; background: var(--accent-strong); border-color: var(--accent-strong); }
 .tbtn.primary:hover { background: #3b8be8; }
 .tbtn:disabled { opacity: .4; cursor: default; }

@@ -26,6 +26,8 @@ const EN = {
   'bar.side4': 'Side by side',
   'bar.similar': 'Similar shots',
   'bar.next': 'Next round',
+  'bar.delete': 'Delete',
+  'bar.deleteTitle': 'Remove this photo from Cull. Files on disk are not touched, so the Library still shows them.',
   'bar.develop': 'Develop',
   'bar.pin': 'Compare picked',
   'bar.clear': 'Clear',
@@ -37,6 +39,7 @@ const EN = {
   'count.showing': 'Showing {n} of {total}',
 
   'hint.check': 'check',
+  'hint.delete': 'delete from cull',
   'hint.large': 'large view',
   'hint.side': 'side by side',
   'hint.similar': 'similar shots',
@@ -148,6 +151,7 @@ const EN = {
   'viewer.paneKeys': 'Use keys 1–4 to check a pane',
 
   'toast.round': 'Round {n} · {count} candidates',
+  'toast.cullRemoved': '“{name}” removed from Cull. Files on disk are untouched.',
   'toast.importing': 'Reading {n} file(s)…',
   'toast.imported': 'Imported {n} photos',
   'toast.importedOne': 'Imported 1 photo',
@@ -339,6 +343,8 @@ const FR = {
   'bar.side4': 'Côte à côte',
   'bar.similar': 'Photos similaires',
   'bar.next': 'Tour suivant',
+  'bar.delete': 'Supprimer',
+  'bar.deleteTitle': 'Retire cette photo du tri sans toucher aux fichiers sur le disque. La bibliothèque continue de les afficher.',
   'bar.develop': 'Développer',
   'bar.pin': 'Comparer la sélection',
   'bar.clear': 'Effacer',
@@ -350,6 +356,7 @@ const FR = {
   'count.showing': 'Affichées : {n} sur {total}',
 
   'hint.check': 'cocher',
+  'hint.delete': 'retirer du tri',
   'hint.large': 'grand aperçu',
   'hint.side': 'côte à côte',
   'hint.similar': 'photos similaires',
@@ -461,6 +468,7 @@ const FR = {
   'viewer.paneKeys': 'Utilisez les touches 1 à 4 pour cocher un volet',
 
   'toast.round': 'Tour {n} · {count} photos',
+  'toast.cullRemoved': '« {name} » retiré du tri. Les fichiers sur le disque restent intacts.',
   'toast.importing': 'Lecture de {n} fichier(s)…',
   'toast.imported': '{n} photos importées',
   'toast.importedOne': '1 photo importée',
