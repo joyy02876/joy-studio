@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=26';
-import { createSlider } from './sliders.js?v=26';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=26';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=26';
+import { Renderer } from './gl.js?v=27';
+import { createSlider } from './sliders.js?v=27';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=27';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=27';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=26';
-import { createWheel } from './wheels.js?v=26';
+} from './library.js?v=27';
+import { createWheel } from './wheels.js?v=27';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -3109,7 +3109,19 @@ function muxWebm({ width, height, codec, fps, durationMs, clusters }) {
       Uint8Array.of(0x81), i16(f.rel), Uint8Array.of(f.key ? 0x80 : 0x00), f.data,
     ]))),
   ])));
-  const segment = element(0x18538067, joinBytes([info, element(0x1654AE6B, track), ...clusterEls]));
+  const tracksEl = element(0x1654AE6B, track);
+  let cuePos = info.length + tracksEl.length;
+  const cueEls = clusterEls.map((el, i) => {
+    const cue = element(0xBB, joinBytes([
+      uintEl(0xB3, clusters[i].time),
+      element(0xB7, joinBytes([uintEl(0xF7, 1), uintEl(0xF1, cuePos)])),
+    ]));
+    cuePos += el.length;
+    return cue;
+  });
+  const segment = element(0x18538067, joinBytes([
+    info, tracksEl, ...clusterEls, element(0x1C53BB6B, joinBytes(cueEls)),
+  ]));
   return new Blob([ebml, segment], { type: 'video/webm' });
 }
 
