@@ -25,6 +25,35 @@ function curveNumbers(text) {
   return pts;
 }
 
+function cleanCurve(pts) {
+  const out = [];
+  for (const [x, y] of pts.sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last && Math.abs(last[0] - x) < 1e-4) last[1] = y;
+    else out.push([x, y]);
+  }
+  return out.length >= 2 ? out : null;
+}
+
+function readCurve(text, crs, names) {
+  for (const name of names) {
+    const re = new RegExp(`<crs:${name}(?=[\\s>])[^>]*>([\\s\\S]*?)<\\/crs:${name}>`, 'i');
+    const m = re.exec(text);
+    if (!m) continue;
+    const pts = [...m[1].matchAll(/<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/gi)]
+      .flatMap((li) => curveNumbers(li[1]));
+    const clean = cleanCurve(pts);
+    if (clean) return clean;
+  }
+  for (const name of names) {
+    const flat = crs.get(name);
+    if (!flat) continue;
+    const clean = cleanCurve(curveNumbers(flat));
+    if (clean) return clean;
+  }
+  return null;
+}
+
 function splitMaps(desc) {
   const crs = new Map();
   const joy = new Map();
@@ -150,25 +179,19 @@ export function parsePresetXmp(text, fallbackName = 'Imported preset') {
   if (grading.blend == null && stb !== null) grading.balance = stb;
   if (Object.keys(grading).length) adj.grading = grading;
 
-  const seq = /<crs:ToneCurvePV2012[^>]*>([\s\S]*?)<\/crs:ToneCurvePV2012>/i.exec(text)
-    || /<crs:ToneCurve[^>]*>([\s\S]*?)<\/crs:ToneCurve>/i.exec(text);
-  let curvePts = null;
-  if (seq) {
-    curvePts = [...seq[1].matchAll(/<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/gi)]
-      .flatMap((m) => curveNumbers(m[1]));
-  } else {
-    const flat = crs.get('ToneCurvePV2012') || crs.get('ToneCurve');
-    if (flat) curvePts = curveNumbers(flat);
+  const curves = {};
+  const rgb = readCurve(text, crs, ['ToneCurvePV2012', 'ToneCurve']);
+  if (rgb) curves.rgb = rgb;
+  const channels = [
+    ['r', ['ToneCurveRedPV2012', 'ToneCurveRed']],
+    ['g', ['ToneCurveGreenPV2012', 'ToneCurveGreen']],
+    ['b', ['ToneCurveBluePV2012', 'ToneCurveBlue']],
+  ];
+  for (const [key, names] of channels) {
+    const pts = readCurve(text, crs, names);
+    if (pts) curves[key] = pts;
   }
-  if (curvePts) {
-    const pts = [];
-    for (const [x, y] of curvePts) {
-      const last = pts[pts.length - 1];
-      if (last && Math.abs(last[0] - x) < 1e-4) last[1] = y;
-      else pts.push([x, y]);
-    }
-    if (pts.length >= 2) { adj.curve = pts; matched += 1; }
-  }
+  if (Object.keys(curves).length) { adj.curves = curves; matched += 1; }
 
   const name = (title || fallbackName).replace(/\.xmp$/i, '').trim().slice(0, 40) || 'Imported preset';
   return { name, adj, matched };
@@ -198,22 +221,26 @@ export function buildPresetXmp(edit) {
     crs:LuminanceAdjustment${cap}="${Math.round(ch.l)}"`;
   }).join('\n');
   const g = e.grading;
-  const rawPts = (Array.isArray(e.curve) ? e.curve : [])
-    .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(+p[0]) && Number.isFinite(+p[1]))
-    .map(([x, y]) => [clamp(+x, 0, 1), clamp(+y, 0, 1)])
-    .sort((a, b) => a[0] - b[0]);
-  const curvePts = [];
-  for (const p of rawPts) {
-    const last = curvePts[curvePts.length - 1];
-    if (last && Math.abs(last[0] - p[0]) < 1e-4) last[1] = p[1];
-    else curvePts.push(p);
-  }
-  const curveFlat = curvePts.length < 2 || curvePts.every(([x, y]) => Math.abs(x - y) < 0.002);
-  const curveXml = curveFlat ? '' : `    <crs:ToneCurvePV2012>
+  const curveXmlFor = (name, raw) => {
+    const pts = cleanCurve((Array.isArray(raw) ? raw : [])
+      .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(+p[0]) && Number.isFinite(+p[1]))
+      .map(([x, y]) => [clamp(+x, 0, 1), clamp(+y, 0, 1)])) || [];
+    if (pts.length < 2 || pts.every(([x, y]) => Math.abs(x - y) < 0.002)) return '';
+    return `    <crs:${name}>
       <rdf:Seq>
-${curvePts.map(([x, y]) => `        <rdf:li>${Math.round(x * 255)}, ${Math.round(y * 255)}</rdf:li>`).join('\n')}
+${pts.map(([x, y]) => `        <rdf:li>${Math.round(x * 255)}, ${Math.round(y * 255)}</rdf:li>`).join('\n')}
       </rdf:Seq>
-    </crs:ToneCurvePV2012>`;
+    </crs:${name}>`;
+  };
+  const curvesSrc = e.curves && typeof e.curves === 'object'
+    ? e.curves
+    : (Array.isArray(e.curve) ? { rgb: e.curve } : {});
+  const curveXml = [
+    ['ToneCurvePV2012', curvesSrc.rgb],
+    ['ToneCurveRedPV2012', curvesSrc.r],
+    ['ToneCurveGreenPV2012', curvesSrc.g],
+    ['ToneCurveBluePV2012', curvesSrc.b],
+  ].map(([name, raw]) => curveXmlFor(name, raw)).filter(Boolean).join('\n');
   const gradeLines = [
     `    crs:SplitToningShadowHue="${Math.round(g.shadows.h)}"`,
     `    crs:SplitToningShadowSaturation="${Math.round(g.shadows.s)}"`,

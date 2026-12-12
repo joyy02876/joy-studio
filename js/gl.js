@@ -121,8 +121,8 @@ vec3 applyGrading(vec3 cin) {
 vec3 applyCurve(vec3 c) {
   c = clamp(c, 0.0, 1.0);
   float r = texture(u_curve, vec2((c.r * 255.0 + 0.5) / 256.0, 0.5)).r;
-  float g = texture(u_curve, vec2((c.g * 255.0 + 0.5) / 256.0, 0.5)).r;
-  float b = texture(u_curve, vec2((c.b * 255.0 + 0.5) / 256.0, 0.5)).r;
+  float g = texture(u_curve, vec2((c.g * 255.0 + 0.5) / 256.0, 0.5)).g;
+  float b = texture(u_curve, vec2((c.b * 255.0 + 0.5) / 256.0, 0.5)).b;
   return vec3(r, g, b);
 }
 
@@ -238,15 +238,20 @@ export class Renderer {
     this.bypass = false;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
 
-    const identity = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) identity[i] = i;
+    const identity = new Uint8Array(256 * 4);
+    for (let i = 0; i < 256; i++) {
+      identity[i * 4] = i;
+      identity[i * 4 + 1] = i;
+      identity[i * 4 + 2] = i;
+      identity[i * 4 + 3] = 255;
+    }
     this.curveTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, 1, 0, gl.RED, gl.UNSIGNED_BYTE, identity);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, identity);
   }
 
   setImage(img) {
@@ -287,7 +292,7 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
     if (p.curveLut) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 1, gl.RED, gl.UNSIGNED_BYTE, p.curveLut);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 1, gl.RGBA, gl.UNSIGNED_BYTE, p.curveLut);
     }
     gl.uniform1i(this.u.u_curve, 1);
     gl.uniform1f(this.u.u_curveOn, p.curveLut ? 1 : 0);

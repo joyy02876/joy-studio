@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=31';
-import { createSlider } from './sliders.js?v=31';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=31';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=31';
+import { Renderer } from './gl.js?v=32';
+import { createSlider } from './sliders.js?v=32';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=32';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=32';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, putLocal, importFile, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=31';
-import { createWheel } from './wheels.js?v=31';
+} from './library.js?v=32';
+import { createWheel } from './wheels.js?v=32';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -31,9 +31,17 @@ function gradeZero() {
 }
 
 const IDENTITY_CURVE = [[0, 0], [0.25, 0.25], [0.5, 0.5], [0.75, 0.75], [1, 1]];
+const CURVE_CHANNELS = ['rgb', 'r', 'g', 'b'];
+const CURVE_COLORS = { rgb: '#4c9ffe', r: '#ff6b6b', g: '#57c76a', b: '#6ea8ff' };
 
 function identityCurve() {
   return IDENTITY_CURVE.map((p) => [p[0], p[1]]);
+}
+
+function identityCurves() {
+  const out = {};
+  for (const ch of CURVE_CHANNELS) out[ch] = identityCurve();
+  return out;
 }
 
 function normCurve(raw) {
@@ -51,8 +59,19 @@ function normCurve(raw) {
   return out.length >= 2 ? out : identityCurve();
 }
 
+function normCurves(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const ch of CURVE_CHANNELS) out[ch] = normCurve(src[ch]);
+  return out;
+}
+
 function isIdentityCurve(curve) {
   return normCurve(curve).every(([x, y]) => Math.abs(x - y) < 0.002);
+}
+
+function isIdentityCurves(curves) {
+  return CURVE_CHANNELS.every((ch) => isIdentityCurve(curves[ch]));
 }
 
 function curveSpline(pts) {
@@ -96,11 +115,19 @@ function evalCurve(sp, x) {
   );
 }
 
-function curveLut(curve) {
-  if (isIdentityCurve(curve)) return null;
-  const sp = curveSpline(normCurve(curve));
-  const lut = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) lut[i] = Math.round(evalCurve(sp, i / 255) * 255);
+function compositeCurveLut(curves) {
+  const c = normCurves(curves);
+  if (isIdentityCurves(c)) return null;
+  const sp = {};
+  for (const ch of CURVE_CHANNELS) sp[ch] = curveSpline(c[ch]);
+  const lut = new Uint8Array(256 * 4);
+  for (let i = 0; i < 256; i++) {
+    const base = evalCurve(sp.rgb, i / 255);
+    lut[i * 4] = Math.round(evalCurve(sp.r, base) * 255);
+    lut[i * 4 + 1] = Math.round(evalCurve(sp.g, base) * 255);
+    lut[i * 4 + 2] = Math.round(evalCurve(sp.b, base) * 255);
+    lut[i * 4 + 3] = 255;
+  }
   return lut;
 }
 
@@ -114,11 +141,17 @@ function blendCurve(from, to, f) {
   return xs.map((x) => [x, clamp(evalCurve(sa, x) + (evalCurve(sb, x) - evalCurve(sa, x)) * f, 0, 1)]);
 }
 
+function blendCurves(from, to, f) {
+  const out = {};
+  for (const ch of CURVE_CHANNELS) out[ch] = blendCurve(from[ch], to[ch], f);
+  return out;
+}
+
 function newEdit() {
   return {
     exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
     temp: 0, tint: 0, vibrance: 0, saturation: 0, vignette: 0, grain: 0, bw: false,
-    hsl: hslZero(), grading: gradeZero(), curve: identityCurve(),
+    hsl: hslZero(), grading: gradeZero(), curves: identityCurves(),
     crop: { x: 0, y: 0, w: 1, h: 1 },
   };
 }
@@ -139,15 +172,15 @@ function normCrop(raw) {
 const DEFAULTS = newEdit();
 
 const SLIDERS = [
-  { group: 'exposure', key: 'exposure', min: -2, max: 2, step: 0.01,
+  { group: 'light', key: 'exposure', min: -2, max: 2, step: 0.01,
     format: (v) => (v > 0 ? '+' : '') + v.toFixed(2) },
-  { group: 'wb', key: 'temp' },
-  { group: 'wb', key: 'tint' },
   { group: 'light', key: 'contrast' },
   { group: 'light', key: 'highlights' },
   { group: 'light', key: 'shadows' },
   { group: 'light', key: 'whites' },
   { group: 'light', key: 'blacks' },
+  { group: 'color', key: 'temp' },
+  { group: 'color', key: 'tint' },
   { group: 'color', key: 'vibrance' },
   { group: 'color', key: 'saturation' },
   { group: 'effects', key: 'vignette' },
@@ -395,7 +428,7 @@ function normalizeEdit(raw = {}) {
   const e = newEdit();
   for (const k of NUMERIC_KEYS) if (Number.isFinite(raw[k])) e[k] = raw[k];
   e.bw = !!raw.bw;
-  e.curve = normCurve(raw.curve);
+  e.curves = normCurves(raw.curves || (Array.isArray(raw.curve) ? { rgb: raw.curve } : null));
   e.crop = normCrop(raw.crop);
   if (raw.hsl) {
     for (const c of HSL_KEYS) {
@@ -430,7 +463,7 @@ function applyEdit(target, source) {
   const next = normalizeEdit(source);
   for (const k of NUMERIC_KEYS) target[k] = next[k];
   target.bw = next.bw;
-  target.curve = next.curve;
+  target.curves = next.curves;
   target.hsl = next.hsl;
   target.grading = next.grading;
   if (source && source.crop) target.crop = next.crop;
@@ -469,7 +502,7 @@ function toGL(edit) {
     vignette: e.vignette / 100,
     grain: e.grain / 100,
     bw: !!e.bw,
-    curveLut: curveLut(e.curve),
+    curveLut: compositeCurveLut(e.curves),
     hslHue: new Float32Array(HSL_KEYS.map((k) => e.hsl[k].h / 100)),
     hslSat: new Float32Array(HSL_KEYS.map((k) => e.hsl[k].s / 100)),
     hslLum: new Float32Array(HSL_KEYS.map((k) => e.hsl[k].l / 100)),
@@ -2519,10 +2552,9 @@ const PP_UI_KEY = 'joy.presetsUI.v1';
 const PP_ROW = 30;
 const PP_SRC_LABEL = { builtin: 'pp.builtin', xmp: 'pp.imported', user: 'pp.user' };
 const PP_GROUPS = [
-  { key: 'exposure', label: 'pp.g.exposure' },
-  { key: 'curve', label: 'pp.g.curve' },
   { key: 'wb', label: 'pp.g.wb' },
   { key: 'light', label: 'pp.g.light' },
+  { key: 'curve', label: 'pp.g.curve' },
   { key: 'color', label: 'pp.g.color' },
   { key: 'effects', label: 'pp.g.effects' },
   { key: 'hsl', label: 'pp.g.hsl' },
@@ -2530,9 +2562,8 @@ const PP_GROUPS = [
   { key: 'crop', label: 'pp.g.crop' },
 ];
 const PP_GROUP_NUM = {
-  exposure: ['exposure'],
   wb: ['temp', 'tint'],
-  light: ['contrast', 'highlights', 'shadows', 'whites', 'blacks'],
+  light: ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'],
   color: ['vibrance', 'saturation', 'bw'],
   effects: ['vignette', 'grain'],
 };
@@ -2632,7 +2663,7 @@ function adjFromGroups(edit, groups) {
       for (const k of PP_GROUP_NUM[key]) adj[k] = k === 'bw' ? !!edit.bw : edit[k];
     } else if (key === 'hsl') adj.hsl = JSON.parse(JSON.stringify(edit.hsl));
     else if (key === 'grading') adj.grading = JSON.parse(JSON.stringify(edit.grading));
-    else if (key === 'curve') adj.curve = normCurve(edit.curve).map((p) => [p[0], p[1]]);
+    else if (key === 'curve') adj.curves = normCurves(edit.curves);
     else if (key === 'crop') adj.crop = { ...normCrop(edit.crop) };
   }
   return adj;
@@ -2675,7 +2706,11 @@ function applyPresetValues(target, adj, intensity = 100, opts = {}) {
     if (Number.isFinite(g.blend)) target.grading.blend = mixInt(target.grading.blend, clamp(g.blend, 0, 100), f);
     if (Number.isFinite(g.balance)) target.grading.balance = mixInt(target.grading.balance, clamp(g.balance, -100, 100), f);
   }
-  if (Array.isArray(adj.curve)) target.curve = blendCurve(target.curve, adj.curve, f);
+  if (adj.curves && typeof adj.curves === 'object') {
+    target.curves = blendCurves(target.curves, normCurves(adj.curves), f);
+  } else if (Array.isArray(adj.curve)) {
+    target.curves = blendCurves(target.curves, { rgb: adj.curve }, f);
+  }
   if (adj.crop && f >= 1 && !opts.skipCrop) target.crop = normCrop(adj.crop);
   return target;
 }
@@ -3322,6 +3357,8 @@ function makePanelGroup(key, title, headExtra = '') {
 
 let curveCv = null;
 let curveDrag = -1;
+let curveChannel = 'rgb';
+let curveTabs = null;
 
 function curvePointAt(e, cv) {
   const r = cv.getBoundingClientRect();
@@ -3368,18 +3405,30 @@ function drawCurve() {
   ctx.setLineDash([3, 4]);
   ctx.beginPath(); ctx.moveTo(0, cssH); ctx.lineTo(cssW, 0); ctx.stroke();
   ctx.setLineDash([]);
-  const pts = normCurve(ensureEdit(state.current).curve);
-  const sp = curveSpline(pts);
-  ctx.strokeStyle = '#4c9ffe';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  for (let i = 0; i <= 128; i++) {
-    const x = i / 128;
-    const px = x * cssW;
-    const py = (1 - evalCurve(sp, x)) * cssH;
-    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  const curves = ensureEdit(state.current).curves;
+  const path = (pts) => {
+    const sp = curveSpline(pts);
+    ctx.beginPath();
+    for (let i = 0; i <= 128; i++) {
+      const x = i / 128;
+      const px = x * cssW;
+      const py = (1 - evalCurve(sp, x)) * cssH;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  };
+  for (const ch of CURVE_CHANNELS) {
+    if (ch === curveChannel || isIdentityCurve(curves[ch])) continue;
+    ctx.globalAlpha = 0.38;
+    ctx.strokeStyle = CURVE_COLORS[ch];
+    ctx.lineWidth = 1.2;
+    path(normCurve(curves[ch]));
+    ctx.globalAlpha = 1;
   }
-  ctx.stroke();
+  const pts = normCurve(curves[curveChannel]);
+  ctx.strokeStyle = CURVE_COLORS[curveChannel];
+  ctx.lineWidth = 1.8;
+  path(pts);
   for (const [x, y] of pts) {
     ctx.beginPath();
     ctx.arc(x * cssW, (1 - y) * cssH, 3.6, 0, Math.PI * 2);
@@ -3389,23 +3438,40 @@ function drawCurve() {
     ctx.lineWidth = 1;
     ctx.stroke();
   }
+  if (curveTabs) {
+    for (const tab of curveTabs) {
+      tab.classList.toggle('on', tab.dataset.ch === curveChannel);
+      tab.classList.toggle('mod', !isIdentityCurve(curves[tab.dataset.ch]));
+    }
+  }
 }
 
 function buildCurveGroup() {
   const g = makePanelGroup('curve', t('panel.groups.curve'),
     `<button class="mini grp-act" id="curve-reset">${t('curve.reset')}</button>`);
-  g.body.innerHTML = `<div class="curve-wrap"><canvas class="curve-cv" id="curve-cv"></canvas></div>
+  g.body.innerHTML = `<div class="curve-tabs">${CURVE_CHANNELS.map((ch) =>
+      `<button class="curve-tab${ch === curveChannel ? ' on' : ''}" data-ch="${ch}">${ch === 'rgb' ? 'RGB' : ch.toUpperCase()}</button>`).join('')}</div>
+    <div class="curve-wrap"><canvas class="curve-cv" id="curve-cv"></canvas></div>
     <div class="tiny-note">${t('curve.hint')}</div>`;
   els.panelScroll.append(g.el);
   curveCv = g.body.querySelector('.curve-cv');
+  curveTabs = [...g.body.querySelectorAll('.curve-tab')];
   const cv = curveCv;
+
+  curveTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      curveChannel = tab.dataset.ch;
+      drawCurve();
+    });
+  });
 
   const touch = (e) => {
     e.preventDefault();
     if (!state.current) return;
     const [nx, ny] = curvePointAt(e, cv);
     const ed = ensureEdit(state.current);
-    const pts = ed.curve.map((p) => [p[0], p[1]]);
+    const ch = curveChannel;
+    const pts = normCurve(ed.curves[ch]).map((p) => [p[0], p[1]]);
     let i = curveNearest(pts, nx, ny, cv);
     if (i < 0) {
       if (nx <= 0.01) i = 0;
@@ -3414,7 +3480,7 @@ function buildCurveGroup() {
         i = pts.findIndex((p) => p[0] > nx);
         if (i < 0) i = pts.length;
         pts.splice(i, 0, [nx, ny]);
-        ed.curve = pts;
+        ed.curves[ch] = pts;
         scheduleRender();
         saveSoon();
       }
@@ -3429,7 +3495,8 @@ function buildCurveGroup() {
     if (curveDrag < 0 || !state.current) return;
     const [nx, ny] = curvePointAt(e, cv);
     const ed = ensureEdit(state.current);
-    const pts = ed.curve.map((p) => [p[0], p[1]]);
+    const ch = curveChannel;
+    const pts = normCurve(ed.curves[ch]).map((p) => [p[0], p[1]]);
     const i = curveDrag;
     if (i <= 0) pts[0][1] = ny;
     else if (i >= pts.length - 1) pts[pts.length - 1][1] = ny;
@@ -3437,7 +3504,7 @@ function buildCurveGroup() {
       pts[i][0] = clamp(nx, pts[i - 1][0] + 0.01, pts[i + 1][0] - 0.01);
       pts[i][1] = ny;
     }
-    ed.curve = pts;
+    ed.curves[ch] = pts;
     scheduleRender();
     drawCurve();
   });
@@ -3453,9 +3520,11 @@ function buildCurveGroup() {
     if (!state.current) return;
     const [nx, ny] = curvePointAt(e, cv);
     const ed = ensureEdit(state.current);
-    const i = curveNearest(ed.curve, nx, ny, cv);
-    if (i <= 0 || i >= ed.curve.length - 1) return;
-    ed.curve = ed.curve.filter((_, k) => k !== i).map((p) => [p[0], p[1]]);
+    const ch = curveChannel;
+    const pts = normCurve(ed.curves[ch]);
+    const i = curveNearest(pts, nx, ny, cv);
+    if (i <= 0 || i >= pts.length - 1) return;
+    ed.curves[ch] = pts.filter((_, k) => k !== i).map((p) => [p[0], p[1]]);
     scheduleRender();
     saveSoon();
     drawCurve();
@@ -3463,7 +3532,7 @@ function buildCurveGroup() {
   g.el.querySelector('#curve-reset').addEventListener('click', (e) => {
     e.stopPropagation();
     if (!state.current) return;
-    ensureEdit(state.current).curve = identityCurve();
+    ensureEdit(state.current).curves = identityCurves();
     scheduleRender();
     saveSoon();
     drawCurve();
@@ -3613,6 +3682,7 @@ function buildPanel() {
   gradeSliders = null;
   bwInput = null;
   curveCv = null;
+  curveTabs = null;
   curveDrag = -1;
 
   const filters = document.createElement('div');
@@ -3791,7 +3861,7 @@ function buildPanel() {
       groupBody.append(label);
     }
 
-    if (spec.key === 'exposure') buildCurveGroup();
+    if (spec.key === 'blacks') buildCurveGroup();
   }
   buildMixer();
   buildGrading();

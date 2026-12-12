@@ -683,6 +683,33 @@ main { flex: 1; min-height: 0; position: relative; }
 .grp-act { flex: 0 0 auto; }
 .grp-body { margin-top: 4px; }
 .group.collapsed .grp-body { display: none; }
+.curve-tabs { display: flex; gap: 5px; padding-top: 7px; }
+.curve-tab {
+  position: relative;
+  flex: 1;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--dim-2);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  cursor: pointer;
+}
+.curve-tab:hover { color: var(--fg); }
+.curve-tab.on { color: var(--fg); border-color: #34506e; background: #12202f; }
+.curve-tab.mod::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #4c9ffe;
+}
 .curve-wrap { padding-top: 6px; }
 .curve-cv {
   display: block;
