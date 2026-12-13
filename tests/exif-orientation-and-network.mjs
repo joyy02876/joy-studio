@@ -55,7 +55,7 @@ async function tab({ browserContextId, mobile }) {
     await send('DOM.setFileInputFiles', { files, nodeId });
   };
   const boot = async () => {
-    await send('Page.navigate', { url: `${BASE}?t=${Date.now()}#/library` });
+    await send('Page.navigate', { url: `${BASE}?skipintro=1&t=${Date.now()}#/library` });
     await poll(`document.readyState === 'complete' && document.querySelector('#lib-grid')`, 30000);
     await poll(`document.querySelector('#joy-file-input')`, 15000);
     await wait(900);

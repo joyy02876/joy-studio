@@ -23,7 +23,7 @@ const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
 const ev=async(x)=>{const r=await send('Runtime.evaluate',{expression:x,returnByValue:true,awaitPromise:true}); if(r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value;};
 const poll=async(e,ms=30000)=>{const t0=Date.now(); while(Date.now()-t0<ms){const v=await ev(e).catch(()=>false); if(v) return v; await wait(200);} throw new Error('poll '+e);};
 let pass=0; const fails=[]; const ok=(n,c,x='')=>{ if(c){pass++;console.log('PASS',n);} else {fails.push(n);console.log('FAIL',n,x);} };
-await send('Page.navigate',{url:(process.env.JOY_BASE || 'http://127.0.0.1:4173/index.html') + '#/library'});
+await send('Page.navigate',{url:(process.env.JOY_BASE || 'http://127.0.0.1:4173/index.html') + '?skipintro=1#/library'});
 await poll(`document.querySelector('#lib-grid .lib-empty') || document.querySelector('#lib-grid .card')`);
 // from the Folders view, importing files must stay visible in place (Individual Photos) and flash
 await ev(`document.querySelector('[data-libview="folders"]').click()`);

@@ -89,7 +89,7 @@ const poll = async (expr, ms = 30000) => { const t0 = Date.now(); while (Date.no
 // same-origin page so the parity check can import /js/gl.js; ?gl=off also
 // exercises the CPU fallback used by the app-level checks further down.
 const APP_URL = process.env.JOY_BASE || 'http://127.0.0.1:4173/index.html';
-await send('Page.navigate', { url: `${APP_URL}?gl=off#/library` });
+await send('Page.navigate', { url: `${APP_URL}?skipintro=1&gl=off#/library` });
 await poll(`document.querySelector('#lib-grid .lib-empty') || document.querySelector('#lib-grid .card')`, 20000);
 
 const compile = await ev(`(() => {

@@ -1,14 +1,14 @@
-import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=45';
-import { createSlider } from './sliders.js?v=45';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=45';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=45';
+import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=46';
+import { createSlider } from './sliders.js?v=46';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=46';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=46';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=45';
-import { createWheel } from './wheels.js?v=45';
+} from './library.js?v=46';
+import { createWheel } from './wheels.js?v=46';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -362,6 +362,32 @@ const els = {
   panes: $('#panes'),
   modal: $('#modal'),
   modalBox: $('#modal-box'),
+  // redesign shell (v46)
+  side: $('#side'),
+  btnSide: $('#btn-side'),
+  sideWs: $('#side-ws'),
+  wsName: $('#ws-name'),
+  btnTheme: $('#btn-theme'),
+  btnSettings: $('#btn-settings'),
+  mSettings: $('#m-settings'),
+  viewHome: $('#view-home'),
+  homeWrap: $('#home-wrap'),
+  viewPresets: $('#view-presets'),
+  pvCats: $('#pv-cats'),
+  pvGrid: $('#pv-grid'),
+  pvSample: $('#pv-sample'),
+  pvDevelop: $('#pv-develop'),
+  onboard: $('#onboard'),
+  obStart: $('#ob-start'),
+  obExplore: $('#ob-explore'),
+  obClose: $('#ob-close'),
+  obName: $('#ob-name'),
+  obNameSkip: $('#ob-name-skip'),
+  obNameNext: $('#ob-name-next'),
+  obThemeBack: $('#ob-theme-back'),
+  obThemeNext: $('#ob-theme-next'),
+  obFlowBack: $('#ob-flow-back'),
+  obFlowDone: $('#ob-flow-done'),
 };
 
 const state = {
@@ -813,6 +839,7 @@ const WS_PRESETS = [
   ['#d0d0d0', 'ws.light'], ['#ffffff', 'ws.white'],
 ];
 const workspace = Object.assign({ bg: '#202020', custom: '#3b4048' }, readStore(WS_KEY, {}));
+let wsChosen = readStore(WS_KEY, null) != null;
 if (!/^#[0-9a-f]{6}$/i.test(workspace.bg)) workspace.bg = '#202020';
 if (!/^#[0-9a-f]{6}$/i.test(workspace.custom)) workspace.custom = '#3b4048';
 
@@ -865,6 +892,7 @@ function setWorkspaceBg(hex, { remember = false, quiet = true } = {}) {
   if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
   workspace.bg = hex.toLowerCase();
   if (remember) workspace.custom = workspace.bg;
+  wsChosen = true;
   try { localStorage.setItem(WS_KEY, JSON.stringify(workspace)); } catch { /* private mode */ }
   applyWorkspaceBg();
   if (!quiet) {
@@ -2493,6 +2521,8 @@ async function showLibrary() {
   els.viewCull.hidden = true;
   els.viewEdit.hidden = true;
   els.viewer.hidden = true;
+  els.viewHome.hidden = true;
+  els.viewPresets.hidden = true;
   els.viewLibrary.hidden = false;
   setTabs('library');
   document.title = t('title.library');
@@ -6389,6 +6419,12 @@ function updateEditTab() {
 }
 
 function setTabs(view) {
+  for (const el of document.querySelectorAll('[data-tab]')) {
+    el.classList.toggle('active', el.dataset.tab === view);
+  }
+  for (const el of document.querySelectorAll('[data-mtab]')) {
+    el.classList.toggle('active', el.dataset.mtab === view);
+  }
   els.libTab.classList.toggle('active', view === 'library');
   els.cullTab.classList.toggle('active', view === 'cull');
   els.editTab.classList.toggle('active', view === 'edit');
@@ -6408,6 +6444,8 @@ async function enterEdit(id) {
   els.viewer.hidden = true;
   els.viewCull.hidden = true;
   els.viewLibrary.hidden = true;
+  els.viewHome.hidden = true;
+  els.viewPresets.hidden = true;
   els.viewEdit.hidden = false;
   setTabs('edit');
   state.cropMode = false;
@@ -6551,6 +6589,8 @@ function showCull() {
   els.viewCull.hidden = false;
   els.viewEdit.hidden = true;
   els.viewLibrary.hidden = true;
+  els.viewHome.hidden = true;
+  els.viewPresets.hidden = true;
   setTabs('cull');
   renderStages();
   renderGrid();
@@ -7416,6 +7456,8 @@ function afterImport(newIds, added, skipped, notStored, pending = 0) {
     }
     if (hit) flashLibraryCard(`[data-pid="${CSS.escape(hit.lead.id)}"]`);
   }
+  if (state.view === 'home') renderHome();
+  else if (state.view === 'presets') renderPresetsView();
   buildFilmstrip();
   updateEditTab();
   updateStatus();
@@ -7559,6 +7601,12 @@ function refreshLanguage() {
   if (state.view === 'library') {
     renderLibrary();
     document.title = t('title.library');
+  } else if (state.view === 'home') {
+    renderHome();
+    document.title = t('title.home');
+  } else if (state.view === 'presets') {
+    renderPresetsView();
+    document.title = t('title.presets');
   } else if (state.view === 'cull') {
     if (cull.view === 'viewer') renderViewer();
     else renderGrid();
@@ -8242,7 +8290,17 @@ function viewerKey(e, list) {
 
 /* ---------------------------------------------------------------- routing */
 function route() {
-  const hash = location.hash || '#/cull';
+  const hash = location.hash || '#/home';
+  if (hash.startsWith('#/home')) {
+    els.viewer.hidden = true;
+    showHome();
+    return;
+  }
+  if (hash.startsWith('#/presets')) {
+    els.viewer.hidden = true;
+    showPresetsView();
+    return;
+  }
   if (hash.startsWith('#/library')) {
     els.viewer.hidden = true;
     showLibrary();
@@ -8283,9 +8341,553 @@ function route() {
   showCull();
 }
 
+/* ================================================================ redesign v46
+   Themes, sidebar, workspace identity, Home, Presets view, Settings and
+   first-launch onboarding. Everything reads the same local stores the rest
+   of the app uses — no data is invented and nothing is uploaded.
+   ======================================================================== */
+
+const THEME_KEY = 'joy.theme.v1';
+const SIDEBAR_KEY = 'joy.sidebar.v1';
+const WSNAME_KEY = 'joy.wsname.v1';
+const OB_KEY = 'joy.onboard.v1';
+const THEMES = ['atelier', 'studio', 'darkroom'];
+const THEME_COLORS = { atelier: '#F4F0E8', studio: '#0b0c0e', darkroom: '#121110' };
+const THEME_STAGE = { atelier: '#E6DFD2', studio: '#202020', darkroom: '#0d0c0b' };
+
+const currentTheme = () => (THEMES.includes(document.documentElement.dataset.theme)
+  ? document.documentElement.dataset.theme : 'atelier');
+
+function applyTheme(name, { persist = true } = {}) {
+  const theme = THEMES.includes(name) ? name : 'atelier';
+  document.documentElement.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
+  if (persist) { try { localStorage.setItem(THEME_KEY, JSON.stringify(theme)); } catch { /* private mode */ } }
+  if (!wsChosen) {
+    workspace.bg = THEME_STAGE[theme];
+    applyWorkspaceBg();
+  }
+  for (const c of document.querySelectorAll('[data-theme-choice]')) {
+    c.classList.toggle('on', c.dataset.themeChoice === theme);
+    c.setAttribute('aria-pressed', String(c.dataset.themeChoice === theme));
+  }
+}
+
+function setSidebar(collapsed, { persist = false } = {}) {
+  els.side.classList.toggle('collapsed', !!collapsed);
+  if (els.btnSide) {
+    els.btnSide.setAttribute('aria-expanded', String(!collapsed));
+    els.btnSide.title = collapsed ? t('side.expand') : t('side.collapse');
+    els.btnSide.setAttribute('aria-label', els.btnSide.title);
+  }
+  if (persist) { try { localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0'); } catch { /* ignore */ } }
+}
+
+const wsNameStored = () => {
+  try { return (localStorage.getItem(WSNAME_KEY) || '').slice(0, 40); } catch { return ''; }
+};
+
+function setWsName(name, { persist = false } = {}) {
+  const clean = String(name || '').trim().slice(0, 40);
+  if (persist) {
+    try { clean ? localStorage.setItem(WSNAME_KEY, clean) : localStorage.removeItem(WSNAME_KEY); } catch { /* ignore */ }
+  }
+  if (els.wsName) els.wsName.textContent = clean || t('side.defaultName');
+  if (state.view === 'home') renderHome();
+  return clean;
+}
+
+const STROKE = 'fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"';
+const QA_ICONS = {
+  import: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><path d="M12 15V4m0 0 3.5 3.5M12 4 8.5 7.5"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>`,
+  folder: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
+  library: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><rect x="3.5" y="4.5" width="7" height="7" rx="1.4"/><rect x="13.5" y="4.5" width="7" height="7" rx="1.4"/><rect x="3.5" y="14.5" width="7" height="5" rx="1.4"/><rect x="13.5" y="14.5" width="7" height="5" rx="1.4"/></svg>`,
+  cull: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><path d="M5 4h14v16l-7-4-7 4z"/></svg>`,
+  edit: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><path d="M4 7h9M19 7h1M4 12h3M13 12h7M4 17h11M21 17h0"/><circle cx="15.5" cy="7" r="2"/><circle cx="9.5" cy="12" r="2"/><circle cx="17.5" cy="17" r="2"/></svg>`,
+  editAct: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17z"/></svg>`,
+  plus: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><path d="M12 5v14M5 12h14"/></svg>`,
+  lock: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>`,
+  photo: `<svg viewBox="0 0 24 24" aria-hidden="true" ${STROKE}><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17 4.7-4.6a2 2 0 0 1 2.8 0L20 20"/></svg>`,
+};
+
+const tpHTML = (theme) => `<span class="tp" data-theme="${theme}"><span class="tp-side"></span><span class="tp-main"><i class="tp-bar"></i><span class="tp-grid"><b></b><b></b><b></b><b></b></span></span></span>`;
+
+function themeCardHTML(active) {
+  return THEMES.map((id) => `<button type="button" class="theme-card${id === active ? ' on' : ''}" data-theme-choice="${id}" aria-pressed="${id === active}">
+    ${tpHTML(id)}
+    <span class="tc-name">${t(`theme.${id}`)}</span>
+    <span class="tc-desc">${t(`theme.${id}Desc`)}</span>
+  </button>`).join('');
+}
+
+function bindThemeChoices(root) {
+  for (const c of root.querySelectorAll('[data-theme-choice]')) {
+    if (c.dataset.bound) continue;
+    c.dataset.bound = '1';
+    c.addEventListener('click', () => applyTheme(c.dataset.themeChoice));
+  }
+}
+
+/* ------------------------------------------------------------ home data */
+function relTime(ts) {
+  if (!ts) return '';
+  const diff = Date.now() - ts;
+  const min = 60000;
+  const hr = 3600000;
+  const day = 86400000;
+  if (diff < min) return t('home.justNow');
+  if (diff < hr) return t('home.minAgo', { n: Math.floor(diff / min) });
+  if (diff < day) return t('home.hrAgo', { n: Math.floor(diff / hr) });
+  if (diff < 7 * day) return t('home.dayAgo', { n: Math.floor(diff / day) });
+  return new Date(ts).toLocaleDateString(getLang() === 'fr' ? 'fr-FR' : 'en-GB', { day: 'numeric', month: 'short' });
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  if (h < 5) return t('home.night');
+  if (h < 12) return t('home.morning');
+  if (h < 18) return t('home.afternoon');
+  return t('home.evening');
+}
+
+const photoLabel = (p) => p?.title || p?.originalName || (p?.file ? baseName(p) : t('home.untitled'));
+
+function homePickedCount() {
+  const ids = new Set();
+  for (const st of cull.stages) for (const id of st) ids.add(id);
+  return ids.size;
+}
+
+function homeActivity() {
+  const items = [];
+  for (const f of lib.folders) if (f.addedAt) items.push({ kind: 'folder', id: f.id, ts: f.addedAt, name: f.name });
+  for (const p of photos) {
+    const ts = addedOf(p);
+    if (ts) items.push({ kind: 'import', id: p.id, ts, name: photoLabel(p) });
+  }
+  for (const id of Object.keys(editHist)) {
+    if (!photoById(id)) continue;
+    const h = editHist[id];
+    const ts = h?.stack?.[h.stack.length - 1]?.t || 0;
+    if (ts) items.push({ kind: 'edit', id, ts, name: photoLabel(photoById(id)) });
+  }
+  return items.sort((a, b) => b.ts - a.ts).slice(0, 7);
+}
+
+function renderHome() {
+  if (!els.homeWrap) return;
+  const ws = wsNameStored();
+  const folders = [...lib.folders].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 4);
+  const recent = [...photos].sort((a, b) => addedOf(b) - addedOf(a)).slice(0, 6);
+  const activity = homeActivity();
+  const edited = Object.keys(edits).filter((id) => photoById(id)).length;
+  const target = state.current || photos[0]?.id || null;
+  const hasContent = photos.length > 0 || lib.folders.length > 0;
+
+  const stat = (n, label) => `<div class="home-stat"><b>${n.toLocaleString(getLang() === 'fr' ? 'fr-FR' : 'en-GB')}</b><span>${esc(label)}</span></div>`;
+
+  const qa = (act, icon, label, hint, disabled = false) => `<button type="button" class="qa" data-act="${act}"${disabled ? ' disabled' : ''}>
+      ${icon}
+      <span>${esc(label)}</span>
+      <small>${esc(hint)}</small>
+    </button>`;
+
+  const projCards = folders.map((f) => `<button type="button" class="proj-card" data-act="open-project" data-pid="${esc(f.id)}">
+      <span class="proj-cover"><img data-cover="${esc(f.id)}" alt="" onload="this.classList.add('loaded')"><span class="proj-ph">${QA_ICONS.folder}</span></span>
+      <span class="proj-meta"><b>${esc(f.name)}</b><span>${esc(t('home.addedAgo', { when: relTime(f.addedAt) }))}</span></span>
+    </button>`).join('');
+
+  const actIcons = { import: QA_ICONS.import, edit: QA_ICONS.editAct, folder: QA_ICONS.folder };
+  const actRows = activity.map((it) => `<button type="button" class="act-row" data-act="act-${it.kind}" data-id="${esc(it.id)}">
+      <span class="act-ic">${actIcons[it.kind] || QA_ICONS.photo}</span>
+      <span class="act-tx"><b>${esc(it.name)}</b><span>${esc(t(`home.act.${it.kind}`, { when: relTime(it.ts) }))}</span></span>
+    </button>`).join('');
+
+  const strip = recent.map((p) => `<button type="button" class="hs-item" data-act="open-photo" data-id="${esc(p.id)}" title="${esc(p.title || baseName(p))}">
+      <img src="${esc(p.thumb || p.preview || '')}" alt="${esc(photoLabel(p))}" loading="lazy">
+    </button>`).join('');
+
+  const emptyBlock = !hasContent ? `<div class="home-empty">
+      <div class="home-empty-copy">
+        <p class="home-kicker">${esc(t('home.emptyKicker'))}</p>
+        <h2>${esc(t('home.emptyTitle'))}</h2>
+        <p>${esc(t('home.emptyLead'))}</p>
+        <div class="home-empty-actions">
+          <button type="button" class="btn primary" data-act="import-files">${esc(t('home.importPhotos'))}</button>
+          <button type="button" class="btn ghost" data-act="import-folder">${esc(t('home.importFolder'))}</button>
+        </div>
+      </div>
+      <div class="home-empty-art" aria-hidden="true"></div>
+    </div>` : '';
+
+  const contentBlock = hasContent ? `
+    <div class="home-cols">
+      <section class="home-sec" style="margin-top:0">
+        <div class="home-sec-head"><h2>${esc(t('home.projects'))}</h2><button type="button" data-act="open-library">${esc(t('home.allPhotos'))}</button></div>
+        <div class="proj-grid">${projCards}${folders.length < 4 ? `<button type="button" class="proj-new" data-act="new-folder">${QA_ICONS.plus}${esc(t('home.newFolder'))}</button>` : ''}</div>
+      </section>
+      <section class="home-sec" style="margin-top:0">
+        <div class="home-sec-head"><h2>${esc(t('home.activity'))}</h2></div>
+        <div class="act-list">${actRows || `<p class="act-empty">${esc(t('home.noActivity'))}</p>`}</div>
+      </section>
+    </div>
+    ${recent.length ? `<section class="home-sec">
+      <div class="home-sec-head"><h2>${esc(t('home.recentPhotos'))}</h2><button type="button" data-act="open-library">${esc(t('home.openLibrary'))}</button></div>
+      <div class="home-strip">${strip}</div>
+    </section>` : ''}` : emptyBlock;
+
+  els.homeWrap.innerHTML = `<div class="home-inner">
+    <div class="home-hero">
+      <div class="home-greet">
+        <p class="home-kicker">${esc(ws || t('side.defaultName'))}</p>
+        <h1>${esc(greeting())}${ws ? `, ${esc(ws)}` : ''}.</h1>
+        <p>${esc(t('home.ready'))}</p>
+      </div>
+      <div class="home-stats">
+        ${stat(photos.length, t('home.statPhotos'))}
+        ${stat(lib.folders.length, t('home.statFolders'))}
+        ${stat(edited, t('home.statEdited'))}
+      </div>
+    </div>
+    <section class="home-sec">
+      <div class="home-sec-head"><h2>${esc(t('home.quick'))}</h2></div>
+      <div class="qa-grid">
+        ${qa('import-files', QA_ICONS.import, t('home.importPhotos'), t('home.importPhotosHint'))}
+        ${qa('import-folder', QA_ICONS.folder, t('home.importFolder'), t('home.importFolderHint'))}
+        ${qa('open-library', QA_ICONS.library, t('home.openLibrary'), t('home.openLibraryHint'))}
+        ${qa('start-cull', QA_ICONS.cull, t('home.startCull'), t('home.startCullHint'), !photos.length)}
+        ${qa('continue-edit', QA_ICONS.edit, t('home.continueEdit'), t('home.continueEditHint'), !target)}
+      </div>
+    </section>
+    ${contentBlock}
+    <p class="home-foot">${QA_ICONS.lock}${esc(t('home.localFoot'))}</p>
+  </div>`;
+
+  for (const f of folders) {
+    if (lib.covers.get(f.id)) {
+      const img = els.homeWrap.querySelector(`[data-cover="${CSS.escape(f.id)}"]`);
+      if (img) img.src = lib.covers.get(f.id);
+    } else {
+      primeFolder(f).then(() => {
+        const url = lib.covers.get(f.id);
+        const img = els.homeWrap.querySelector(`[data-cover="${CSS.escape(f.id)}"]`);
+        if (img && url) img.src = url;
+      }).catch(() => {});
+    }
+  }
+}
+
+function showHome() {
+  state.preview = null;
+  state.view = 'home';
+  if (cull.cine) setCine(false);
+  els.viewer.hidden = true;
+  els.viewCull.hidden = true;
+  els.viewLibrary.hidden = true;
+  els.viewEdit.hidden = true;
+  els.viewPresets.hidden = true;
+  els.viewHome.hidden = false;
+  setTabs('home');
+  document.title = t('title.home');
+  renderHome();
+}
+
+function goHome() {
+  if (location.hash === '#/home') showHome();
+  else location.hash = '#/home';
+}
+
+function homeAct(act, el) {
+  switch (act) {
+    case 'import-files':
+      location.hash = '#/library';
+      setTimeout(() => els.libImportPhotos?.click(), 90);
+      break;
+    case 'import-folder':
+      location.hash = '#/library';
+      setTimeout(() => { els.libImport?.click(); }, 90);
+      break;
+    case 'new-folder':
+      location.hash = '#/library';
+      setTimeout(() => { els.libNew?.click(); }, 90);
+      break;
+    case 'open-library':
+      location.hash = '#/library';
+      break;
+    case 'start-cull':
+      location.hash = '#/cull';
+      break;
+    case 'continue-edit': {
+      const target = state.current || photos[0]?.id;
+      if (target) location.hash = `#/edit/${target}`;
+      else toast(t('home.noPhotos'));
+      break;
+    }
+    case 'open-project':
+      openProjectFromHome(el.dataset.pid);
+      break;
+    case 'open-photo':
+      location.hash = `#/edit/${el.dataset.id}`;
+      break;
+    case 'act-import':
+      location.hash = '#/library';
+      break;
+    case 'act-edit':
+      location.hash = `#/edit/${el.dataset.id}`;
+      break;
+    case 'act-folder':
+      openProjectFromHome(el.dataset.id);
+      break;
+    default:
+      break;
+  }
+}
+
+function openProjectFromHome(fid) {
+  if (!fid) return;
+  location.hash = '#/library';
+  setTimeout(() => { openRegisteredFolder(fid).catch((err) => { console.warn(err); toast(t('lib.needPerm'), 3200); }); }, 120);
+}
+
+/* --------------------------------------------------------- presets view */
+const pvState = { cat: 'all' };
+let pvToken = 0;
+let pvTarget = null;
+
+function pvChips() {
+  const chips = [
+    ['all', t('pp.all')],
+    ['fav', t('pp.favorite')],
+    ['builtin', t('pp.builtin')],
+    ['xmp', t('pp.imported')],
+    ['user', t('pp.user')],
+  ];
+  for (const c of presetLib.categories) chips.push([`c:${c.id}`, c.name]);
+  return chips;
+}
+
+function pvFiltered() {
+  let list = [...presetLib.presets];
+  if (pvState.cat === 'fav') list = list.filter((p) => p.favorite);
+  else if (pvState.cat === 'builtin') list = list.filter((p) => p.source === 'builtin');
+  else if (pvState.cat === 'xmp') list = list.filter((p) => p.source === 'xmp');
+  else if (pvState.cat === 'user') list = list.filter((p) => p.source === 'user');
+  else if (pvState.cat.startsWith('c:')) {
+    const ids = categoryDescendants(pvState.cat.slice(2));
+    list = list.filter((p) => p.category && ids.has(p.category));
+  }
+  return list.sort((a, b) => a.name.localeCompare(b.name, getLang() === 'fr' ? 'fr' : 'en', { numeric: true }));
+}
+
+function renderPresetsView() {
+  if (!els.pvGrid) return;
+  pvTarget = state.current || state.selected || photos[0]?.id || null;
+  const p = pvTarget ? photoById(pvTarget) : null;
+  els.pvSample.innerHTML = p?.thumb ? `<img src="${esc(p.thumb)}" alt="">` : '';
+  els.pvDevelop.disabled = !p;
+  els.pvCats.innerHTML = pvChips().map(([id, label]) => `<button type="button" class="pv-cat${pvState.cat === id ? ' on' : ''}" data-pvcat="${esc(id)}">${esc(label)}</button>`).join('');
+  const list = pvFiltered();
+  if (!list.length) {
+    els.pvGrid.innerHTML = `<p class="pv-empty"><b>${esc(t('pv.emptyTitle'))}</b>${esc(t('pv.emptyLead'))}</p>`;
+    return;
+  }
+  els.pvGrid.innerHTML = list.map((preset) => {
+    const dots = LABEL_COLORS.slice(0, 4).map(([, hex]) => `<span class="pc-dot" style="background:${hex}"></span>`).join('');
+    return `<button type="button" class="preset-card" data-pid="${esc(preset.id)}">
+      <span class="pc-thumb"><span class="pc-ph">${esc(preset.name)}</span><span class="pc-strip">${dots}</span></span>
+      <span class="pc-meta"><b>${esc(preset.name)}</b><span class="${preset.favorite ? 'pc-fav' : ''}">${preset.favorite ? '★' : esc(t(PP_SRC_LABEL[preset.source] || 'pp.builtin'))}</span></span>
+    </button>`;
+  }).join('');
+  paintPresetThumbs();
+}
+
+async function paintPresetThumbs() {
+  const token = ++pvToken;
+  const p = pvTarget ? photoById(pvTarget) : null;
+  if (!p?.preview) return;
+  let img;
+  try { img = await loadImage(p.preview); } catch { return; }
+  if (token !== pvToken) return;
+  for (const card of [...els.pvGrid.querySelectorAll('.preset-card')]) {
+    if (token !== pvToken) return;
+    const preset = presetById(card.dataset.pid);
+    if (!preset) continue;
+    const adj = normalizeEdit({});
+    applyPresetValues(adj, preset.adj, 100, { skipCrop: true });
+    try {
+      const cv = renderToCompat(img, toGL(adj), 252, 189);
+      const slot = card.querySelector('.pc-thumb');
+      if (!slot || token !== pvToken) return;
+      slot.querySelector('.pc-ph')?.remove();
+      slot.prepend(cv);
+    } catch (err) { /* keep the name placeholder if this device cannot render */ }
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+}
+
+function applyPresetTo(id, presetId) {
+  const preset = presetById(presetId);
+  const p = id ? photoById(id) : null;
+  if (!preset || !p) { toast(t('home.noPhotos')); return; }
+  const before = cloneEdit(ensureEdit(id));
+  applyPresetValues(ensureEdit(id), preset.adj, presetUI.intensity);
+  state.lastPreset = presetId;
+  touchRecent(presetId);
+  commitHistory(id, `preset.${preset.name}`, before);
+  saveSoon();
+  toast(t('toast.filter', { name: preset.name }));
+  renderPresetsView();
+}
+
+function showPresetsView() {
+  state.preview = null;
+  state.view = 'presets';
+  if (cull.cine) setCine(false);
+  els.viewer.hidden = true;
+  els.viewCull.hidden = true;
+  els.viewLibrary.hidden = true;
+  els.viewEdit.hidden = true;
+  els.viewHome.hidden = true;
+  els.viewPresets.hidden = false;
+  setTabs('presets');
+  document.title = t('title.presets');
+  renderPresetsView();
+}
+
+/* ------------------------------------------------------------- settings */
+function openSettings() {
+  const ws = wsNameStored();
+  openModal(`<h3>${esc(t('settings.title'))}</h3>
+    <div class="settings-body">
+      <div class="set-group">
+        <h4>${esc(t('settings.appearance'))}</h4>
+        <div class="set-themes" id="set-themes">${themeCardHTML(currentTheme())}</div>
+      </div>
+      <div class="set-group">
+        <h4>${esc(t('settings.workspace'))}</h4>
+        <div class="set-row">
+          <span class="set-lbl"><b>${esc(t('settings.wsName'))}</b><span>${esc(t('settings.wsNameHint'))}</span></span>
+          <span class="set-inline"><input class="set-name" id="set-ws" maxlength="40" autocomplete="off" value="${esc(ws)}" placeholder="${esc(t('side.defaultName'))}"><button class="tbtn" id="set-ws-save">${esc(t('settings.saveName'))}</button></span>
+        </div>
+        <div class="set-row">
+          <span class="set-lbl"><b>${esc(t('settings.language'))}</b><span>${esc(getLang() === 'fr' ? 'Français' : 'English')}</span></span>
+          <span class="set-inline"><button class="tbtn" id="set-lang">${esc(t('settings.switchLang'))}</button></span>
+        </div>
+      </div>
+      <div class="set-group">
+        <h4>${esc(t('settings.intro'))}</h4>
+        <div class="set-actions"><button class="tbtn" id="set-replay">${esc(t('settings.replay'))}</button></div>
+      </div>
+      <div class="set-note">${QA_ICONS.lock}<span>${esc(t('settings.localNote'))}</span></div>
+      <div class="set-actions" style="justify-content:flex-end"><button class="tbtn primary" id="set-done">${esc(t('settings.done'))}</button></div>
+    </div>`);
+  bindThemeChoices(els.modalBox);
+  const saveName = () => {
+    const v = setWsName($('#set-ws').value, { persist: true });
+    $('#set-ws').value = v;
+    toast(t('settings.nameSaved'));
+  };
+  $('#set-ws-save').onclick = saveName;
+  $('#set-ws').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveName(); });
+  $('#set-lang').onclick = () => {
+    setLang(getLang() === 'fr' ? 'en' : 'fr');
+    refreshLanguage();
+    openSettings();
+  };
+  $('#set-replay').onclick = () => { closeModal(); openOnboarding('welcome'); };
+  $('#set-done').onclick = closeModal;
+}
+
+/* ----------------------------------------------------------- onboarding */
+const obState = { step: 'welcome' };
+
+function onboardDone() {
+  try { return JSON.parse(localStorage.getItem(OB_KEY) || 'null')?.done === true; } catch { return false; }
+}
+
+function markOnboard() {
+  try { localStorage.setItem(OB_KEY, JSON.stringify({ done: true, at: Date.now() })); } catch { /* ignore */ }
+}
+
+function obStep(name) {
+  obState.step = name;
+  for (const s of els.onboard.querySelectorAll('.ob-step')) s.hidden = s.dataset.step !== name;
+  for (const k of els.onboard.querySelectorAll('[data-ob-stepnum]')) {
+    k.textContent = t('ob.step', { n: k.dataset.obStepnum });
+  }
+  if (name === 'name' && els.obName && !els.obName.value) els.obName.value = wsNameStored();
+  if (name === 'theme') applyTheme(currentTheme(), { persist: false });
+}
+
+function openOnboarding(step = 'welcome') {
+  if (!els.onboard) return;
+  els.onboard.hidden = false;
+  obStep(step);
+  setTimeout(() => (step === 'welcome' ? els.obStart : els.obName)?.focus?.(), 60);
+}
+
+function finishOnboarding({ go = true } = {}) {
+  els.onboard.hidden = true;
+  markOnboard();
+  if (go) goHome();
+}
+
+function bindShell() {
+  if (els.btnSide) els.btnSide.addEventListener('click', () => setSidebar(!els.side.classList.contains('collapsed'), { persist: true }));
+  for (const b of [els.sideWs, els.btnSettings, els.mSettings]) b?.addEventListener('click', openSettings);
+  if (els.btnTheme) els.btnTheme.addEventListener('click', openSettings);
+
+  els.homeWrap?.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-act]');
+    if (!a || a.disabled) return;
+    homeAct(a.dataset.act, a);
+  });
+
+  els.pvCats?.addEventListener('click', (e) => {
+    const c = e.target.closest('[data-pvcat]');
+    if (!c) return;
+    pvState.cat = c.dataset.pvcat;
+    renderPresetsView();
+  });
+  els.pvGrid?.addEventListener('click', (e) => {
+    const card = e.target.closest('.preset-card');
+    if (!card) return;
+    applyPresetTo(pvTarget, card.dataset.pid);
+  });
+  els.pvDevelop?.addEventListener('click', () => {
+    if (pvTarget) location.hash = `#/edit/${pvTarget}`;
+    else toast(t('home.noPhotos'));
+  });
+
+  els.obStart?.addEventListener('click', () => obStep('name'));
+  els.obExplore?.addEventListener('click', () => finishOnboarding());
+  els.obClose?.addEventListener('click', () => finishOnboarding());
+  els.obNameSkip?.addEventListener('click', () => obStep('theme'));
+  els.obNameNext?.addEventListener('click', () => {
+    setWsName(els.obName.value, { persist: true });
+    obStep('theme');
+  });
+  els.obName?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      setWsName(els.obName.value, { persist: true });
+      obStep('theme');
+    }
+  });
+  els.obThemeBack?.addEventListener('click', () => obStep('name'));
+  els.obThemeNext?.addEventListener('click', () => obStep('flow'));
+  els.obFlowBack?.addEventListener('click', () => obStep('theme'));
+  els.obFlowDone?.addEventListener('click', () => finishOnboarding());
+  bindThemeChoices(els.onboard);
+}
+
 /* ------------------------------------------------------------------- boot */
 async function init() {
   applyI18n(document);
+  applyTheme(document.documentElement.dataset.theme || 'atelier', { persist: false });
+  setWsName(wsNameStored());
+  try { setSidebar(localStorage.getItem(SIDEBAR_KEY) === '1'); } catch { /* ignore */ }
+  bindShell();
   buildWsSwatches();
   els.lang.textContent = getLang().toUpperCase();
   els.lang.title = t('lang.switch');
@@ -8315,6 +8917,8 @@ async function init() {
   bindEvents();
   updateStatus();
   route();
+  const skipIntro = new URLSearchParams(location.search).has('skipintro');
+  if (!skipIntro && !onboardDone()) openOnboarding('welcome');
   computeSharpness();
 }
 

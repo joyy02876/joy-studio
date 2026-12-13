@@ -55,7 +55,7 @@ async function openTab(url, { browserContextId, mobile = false } = {}) {
     await send('DOM.setFileInputFiles', { files, nodeId });
   };
   const boot = async (hash = '#/library') => {
-    await send('Page.navigate', { url: `${BASE}?t=${Date.now()}${hash}` });
+    await send('Page.navigate', { url: `${BASE}?skipintro=1&t=${Date.now()}${hash}` });
     await poll(`location.href.includes(${JSON.stringify(BASE_HOST)}) && document.readyState === 'complete' && document.querySelector('#lib-grid')`, 30000);
     await wait(1200);
   };

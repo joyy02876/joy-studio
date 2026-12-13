@@ -85,7 +85,7 @@ const slideTo = async (keyName, ratio) => {
 };
 const editOf = async (pid) => (await LS('joy.edits.v1'))?.[pid] || null;
 
-await send('Page.navigate', { url: `${BASE}?t=${Date.now()}#/library` });
+await send('Page.navigate', { url: `${BASE}?skipintro=1&t=${Date.now()}#/library` });
 await poll(`document.readyState === 'complete' && document.querySelector('#lib-grid')`, 45000);
 await poll(`document.querySelector('#joy-file-input')`, 20000);
 await wait(1200);
@@ -236,7 +236,7 @@ const vReg2 = await LS('joy.vcopies.v1');
 ok('P27 rename persists in the registry', vReg2?.[srcId]?.[0]?.name === 'Warm', JSON.stringify(vReg2));
 
 // Refresh: virtual copies, edits and history must survive boot
-await send('Page.navigate', { url: `${BASE}?t=${Date.now()}#/edit/${srcId}` });
+await send('Page.navigate', { url: `${BASE}?skipintro=1&t=${Date.now()}#/edit/${srcId}` });
 await poll(`document.readyState === 'complete' && document.querySelector('#filmstrip .strip-item')`, 45000);
 await poll(`document.querySelectorAll('#filmstrip .strip-item.vc').length === 1`, 20000);
 await wait(800);
@@ -259,7 +259,7 @@ ok('P29b deleting the copy keeps the original', afterDel.vc === 0 && afterDel.ba
 ok('P29c original edits survive the copy deletion', Math.abs(((await editOf(srcId))?.exposure ?? 0) - eA.exposure) < 0.01);
 
 // Library: trash → restore → purge
-await clickSel('.tabs [data-tab="library"]');
+await clickSel('[data-tab="library"]');
 await poll(`!document.querySelector('#view-library').hidden`, 8000);
 await wait(500);
 const targetCard = await ev(`[...document.querySelectorAll('#lib-grid .lib-loose')].find(c => c.dataset.pid === ${JSON.stringify(otherId)}) ? ${JSON.stringify(otherId)} : [...document.querySelectorAll('#lib-grid .lib-loose')][0]?.dataset.pid`);

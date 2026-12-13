@@ -26,7 +26,7 @@ const poll = async (expr, ms = 30000) => { const t0 = Date.now(); while (Date.no
 let pass = 0; const fails = [];
 const ok = (n, c, x = '') => { if (c) { pass++; console.log('PASS', n); } else { fails.push(n); console.log('FAIL', n, x); } };
 
-await send('Page.navigate', { url: `${BASE}#/library` });
+await send('Page.navigate', { url: `${BASE}?skipintro=1#/library` });
 await poll(`document.querySelector('#lib-grid .lib-empty') || document.querySelector('#lib-grid .card')`);
 const { root } = await send('DOM.getDocument', { depth: -1, pierce: true });
 const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#joy-file-input' });
@@ -49,7 +49,7 @@ await poll(`document.querySelectorAll('#lib-grid .lib-loose').length === 1`);
 ok('library delete removes the selected photo', true);
 
 // Cull delete dialog: no second disk step
-await send('Page.navigate', { url: `${BASE}#/cull` });
+await send('Page.navigate', { url: `${BASE}?skipintro=1#/cull` });
 await wait(2000);
 const { root: root2 } = await send('DOM.getDocument', { depth: -1, pierce: true });
 const q2 = await send('DOM.querySelector', { nodeId: root2.nodeId, selector: '#joy-file-input' });
@@ -71,7 +71,7 @@ await wait(600);
 ok('remove closes dialog and updates grid', !(await ev(`(() => { const m = document.querySelector('.modal-box, .modal'); return !!(m && m.offsetParent); })()`)));
 
 // Recently Deleted holds it
-await send('Page.navigate', { url: `${BASE}#/library` });
+await send('Page.navigate', { url: `${BASE}?skipintro=1#/library` });
 await wait(1600);
 const nav = await ev(`(() => { const navs = [...document.querySelectorAll('.lib-nav button, .lib-nav a, [data-nav]')]; return navs.map((n) => n.textContent.trim()); })()`);
 console.log('nav:', JSON.stringify(nav));
