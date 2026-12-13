@@ -132,7 +132,7 @@ const parity = await ev(`(async () => {
   const grad = sctx.createLinearGradient(0, 0, 256, 192);
   grad.addColorStop(0, '#1b3a63'); grad.addColorStop(0.5, '#c98a4b'); grad.addColorStop(1, '#e8dfc8');
   sctx.fillStyle = grad; sctx.fillRect(0, 0, 256, 192);
-  const mod = await import('/js/gl.js?v=41');
+  const mod = await import(document.querySelector('script[type="module"]').src.replace(/app\.js/, 'gl.js'));
   const params = { ev: 0.6, contrast: 0.25, highlights: -0.3, shadows: 0.25, whites: 0.1, blacks: -0.1, temp: 0.2, tint: -0.1, vibrance: 0.3, saturation: 0.1, vignette: 0.2, grain: 0, bw: false, gradeBlend: 0.5, gradeBalance: 0.2 };
   const read = (c) => { const x = document.createElement('canvas'); x.width = c.width; x.height = c.height; const xc = x.getContext('2d'); xc.drawImage(c, 0, 0); return xc.getImageData(0, 0, c.width, c.height).data; };
   let gpu = null, gpuErr = '';

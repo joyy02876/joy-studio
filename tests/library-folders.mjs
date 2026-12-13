@@ -77,6 +77,8 @@ await ev(`document.querySelector('#lib-grid .lib-photo').dispatchEvent(new Mouse
 await wait(200);
 await key(' ', 'Space', 32);
 await poll(`(() => { const q = document.getElementById('ql'); return q && !q.hidden; })()`, 15000);
+await poll(`/×/.test((document.getElementById('ql-badge') || {}).textContent || '')`, 20000);
+await poll(`/1 of 3/.test((document.getElementById('ql-count') || {}).textContent || '')`, 20000);
 const qlName = await ev(`document.getElementById('ql-name').textContent`);
 const qlCount = await ev(`document.getElementById('ql-count').textContent`);
 const qlBadge = await ev(`document.getElementById('ql-badge').textContent`);
