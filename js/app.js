@@ -1,14 +1,14 @@
-import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=43';
-import { createSlider } from './sliders.js?v=43';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=43';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=43';
+import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=45';
+import { createSlider } from './sliders.js?v=45';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=45';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=45';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=43';
-import { createWheel } from './wheels.js?v=43';
+} from './library.js?v=45';
+import { createWheel } from './wheels.js?v=45';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -836,14 +836,19 @@ function applyWorkspaceBg() {
   });
   document.querySelectorAll('[data-ws-custom]').forEach((inp) => {
     inp.value = workspace.custom;
+    inp.closest('.ws-custom')?.style.setProperty('--c', workspace.bg);
   });
 }
 
 function buildWsSwatches() {
-  const html = WS_PRESETS.map(([hex, key]) =>
-    `<button class="ws-dot" data-ws="${hex}" style="--c:${hex}" title="${esc(t(key))}" aria-label="${esc(t(key))}"></button>`).join('') +
-    `<label class="ws-dot ws-custom" title="${esc(t('ws.custom'))}" aria-label="${esc(t('ws.custom'))}"><input type="color" data-ws-custom value="${workspace.custom}"></label>`;
-  document.querySelectorAll('[data-ws-swatches]').forEach((host) => { host.innerHTML = html; });
+  const custom = `<label class="ws-dot ws-custom" title="${esc(t('ws.custom'))}" aria-label="${esc(t('ws.custom'))}"><input type="color" data-ws-custom value="${workspace.custom}"></label>`;
+  const presets = WS_PRESETS.map(([hex, key]) =>
+    `<button class="ws-dot" data-ws="${hex}" style="--c:${hex}" title="${esc(t(key))}" aria-label="${esc(t(key))}"></button>`).join('') + custom;
+  document.querySelectorAll('[data-ws-swatches]').forEach((host) => {
+    const colorOnly = host.dataset.wsSwatches === 'color';
+    host.innerHTML = colorOnly ? custom : presets;
+    host.classList.toggle('color-only', colorOnly);
+  });
   document.querySelectorAll('[data-ws]').forEach((b) => {
     b.addEventListener('click', () => setWorkspaceBg(b.dataset.ws));
   });
@@ -4419,8 +4424,12 @@ async function importFolderToLibrary() {
   }
   const rec = await registerLibraryFolder(handle, handle.name || 'Folder');
   toast(t('lib.added', { name: rec.name }), 2400);
+  lib.sel.clear();
   lib.stack = [];
+  libCollection = 'folders';
+  saveLibCollection();
   renderLibrary();
+  flashLibraryCard(`[data-fid="${CSS.escape(rec.id)}"]`);
 }
 
 async function createLibraryFolder() {
@@ -4455,8 +4464,13 @@ async function createLibraryFolder() {
       await registerLibraryFolder(handle, name);
       closeModal();
       toast(t('lib.created', { name }), 2400);
+      lib.sel.clear();
       lib.stack = [];
+      libCollection = 'folders';
+      saveLibCollection();
       renderLibrary();
+      const made = lib.folders.find((f) => f.name === name);
+      if (made) flashLibraryCard(`[data-fid="${CSS.escape(made.id)}"]`);
     } catch (err) {
       console.error(err);
       toast(t('lib.createFail'), 3200);
@@ -7356,6 +7370,21 @@ async function retryPreview(id, opts = {}) {
   }
 }
 
+function flashLibraryCard(selector) {
+  let left = 80;
+  const tick = () => {
+    const el = els.libGrid.querySelector(selector);
+    if (el) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      el.classList.add('flash');
+      window.setTimeout(() => el.classList.remove('flash'), 1800);
+    } else if (--left > 0) {
+      requestAnimationFrame(tick);
+    }
+  };
+  requestAnimationFrame(tick);
+}
+
 function afterImport(newIds, added, skipped, notStored, pending = 0) {
   resort();
   if (state.view === 'cull') {
@@ -7372,7 +7401,20 @@ function afterImport(newIds, added, skipped, notStored, pending = 0) {
   if (state.view === 'library') {
     lib.sel.clear();
     lib.stack = [];
+    if (libCollection === 'edited' || libCollection === 'trash') {
+      libCollection = 'all';
+      saveLibCollection();
+    }
     renderLibrary();
+    const findHit = () => groupPairs(collectionList()).find((g) => g.members.some((m) => newIds.has(m.id)));
+    let hit = findHit();
+    if (!hit && lib.search) {
+      lib.search = '';
+      els.libSearch.value = '';
+      renderLibrary();
+      hit = findHit();
+    }
+    if (hit) flashLibraryCard(`[data-pid="${CSS.escape(hit.lead.id)}"]`);
   }
   buildFilmstrip();
   updateEditTab();

@@ -19,6 +19,8 @@ fs.writeFileSync(DIR + 'exif6.jpg', Buffer.concat([jpg.slice(0, 2), app1, jpg.sl
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS', name, extra); } else { fails.push(name + ' — ' + extra); console.log('FAIL', name, extra); } };
 
+const BASE = process.env.JOY_BASE || 'http://127.0.0.1:4173/index.html';
+const BASE_ORIGIN = new URL(BASE).origin;
 const ver = await (await fetch('http://127.0.0.1:9223/json/version')).json();
 const bws = new WebSocket(ver.webSocketDebuggerUrl);
 let bid = 0; const bpending = new Map();
@@ -53,7 +55,7 @@ async function tab({ browserContextId, mobile }) {
     await send('DOM.setFileInputFiles', { files, nodeId });
   };
   const boot = async () => {
-    await send('Page.navigate', { url: `http://127.0.0.1:4173/?t=${Date.now()}#/library` });
+    await send('Page.navigate', { url: `${BASE}?t=${Date.now()}#/library` });
     await poll(`document.readyState === 'complete' && document.querySelector('#lib-grid')`, 30000);
     await poll(`document.querySelector('#joy-file-input')`, 15000);
     await wait(900);
@@ -72,7 +74,7 @@ async function runCase(name, ctx, mobile) {
   const st = await t.ev(`({ w: document.querySelector('#canvas').width, h: document.querySelector('#canvas').height, meta: document.querySelector('#photo-meta')?.textContent || '', info: document.querySelector('#stage-info')?.textContent || '' })`);
   ok(`${name} EXIF orientation applied (landscape 900×600)`, st.w > st.h && /900×600/.test(st.info + ' ' + st.meta), JSON.stringify(st));
   const ext = t.reqs.filter((r) => /^https?:\/\//.test(r.url));
-  const offOrigin = ext.filter((r) => !r.url.startsWith('http://127.0.0.1:4173/'));
+  const offOrigin = ext.filter((r) => !r.url.startsWith(`${BASE_ORIGIN}/`));
   const writes = ext.filter((r) => r.method !== 'GET');
   ok(`${name} no photo uploads (same-origin GETs only)`, offOrigin.length === 0 && writes.length === 0, JSON.stringify({ off: offOrigin.slice(0, 3), writes: writes.slice(0, 3), n: ext.length }));
   await t.send('Page.close').catch(() => {});

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 setTimeout(() => { console.log("TIMEOUT"); process.exit(2); }, 420000);
 
-const BASE = 'http://127.0.0.1:4173/index.html';
+const BASE = process.env.JOY_BASE || 'http://127.0.0.1:4173/index.html';
 const DIR = '/tmp/joy_imports/';
 
 let pass = 0; const fails = [];

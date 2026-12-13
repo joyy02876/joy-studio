@@ -4,6 +4,7 @@ import fs from 'node:fs';
 setTimeout(() => { console.log('TIMEOUT'); process.exit(2); }, 420000);
 
 const BASE = process.env.JOY_BASE || 'http://127.0.0.1:4173/';
+const BASE_HOST = new URL(BASE).host;
 const DIR = (process.env.JOY_FIXTURES || '/tmp/joy_imports').replace(/\/?$/, '/');
 fs.copyFileSync(DIR + 'landscape.jpg', DIR + 'mix39a.jpg');
 fs.copyFileSync(DIR + 'portrait.jpg', DIR + 'mix39b.jpg');
@@ -55,7 +56,7 @@ async function openTab(url, { browserContextId, mobile = false } = {}) {
   };
   const boot = async (hash = '#/library') => {
     await send('Page.navigate', { url: `${BASE}?t=${Date.now()}${hash}` });
-    await poll(`location.href.includes('127.0.0.1:4173') && document.readyState === 'complete' && document.querySelector('#lib-grid')`, 30000);
+    await poll(`location.href.includes(${JSON.stringify(BASE_HOST)}) && document.readyState === 'complete' && document.querySelector('#lib-grid')`, 30000);
     await wait(1200);
   };
   const shot = async (path) => {
