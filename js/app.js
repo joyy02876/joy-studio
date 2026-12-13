@@ -382,8 +382,9 @@ const els = {
   btnCine: $('#btn-cine'),
   viewPresets: $('#view-presets'),
   pvCats: $('#pv-cats'),
+  pvScenes: $('#pv-scenes'),
+  pvNote: $('#pv-note'),
   pvGrid: $('#pv-grid'),
-  pvSample: $('#pv-sample'),
   pvDevelop: $('#pv-develop'),
   onboard: $('#onboard'),
   obStart: $('#ob-start'),
@@ -8437,7 +8438,13 @@ const currentTheme = () => (THEMES.includes(document.documentElement.dataset.the
 
 function applyTheme(name, { persist = true } = {}) {
   const theme = THEMES.includes(name) ? name : 'atelier';
+  const prev = document.documentElement.dataset.theme;
   document.documentElement.dataset.theme = theme;
+  if (prev && prev !== theme) {
+    document.documentElement.classList.add('theme-fade');
+    clearTimeout(applyTheme._fade);
+    applyTheme._fade = setTimeout(() => document.documentElement.classList.remove('theme-fade'), 420);
+  }
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
   if (persist) { try { localStorage.setItem(THEME_KEY, JSON.stringify(theme)); } catch { /* private mode */ } }
@@ -8729,9 +8736,26 @@ function openProjectFromHome(fid) {
 }
 
 /* --------------------------------------------------------- presets view */
-const pvState = { cat: 'all' };
+const PV_SAMPLES = [
+  { id: 'portrait', file: 'assets/samples/portrait.jpg', label: 'pv.scene.portrait' },
+  { id: 'landscape', file: 'assets/samples/landscape.jpg', label: 'pv.scene.landscape' },
+  { id: 'street', file: 'assets/samples/street.jpg', label: 'pv.scene.street' },
+  { id: 'wedding', file: 'assets/samples/wedding.jpg', label: 'pv.scene.wedding' },
+  { id: 'indoor', file: 'assets/samples/indoor.jpg', label: 'pv.scene.indoor' },
+];
+const pvState = { cat: 'all', scene: 'auto' };
 let pvToken = 0;
 let pvTarget = null;
+
+function pvSceneFor(p) {
+  if (pvState.scene === 'user') return p?.preview ? 'user' : 'portrait';
+  if (PV_SAMPLES.some((s) => s.id === pvState.scene)) return pvState.scene;
+  return p?.preview ? 'user' : 'portrait';
+}
+
+function pvSample(id) {
+  return PV_SAMPLES.find((s) => s.id === id) || PV_SAMPLES[0];
+}
 
 function pvChips() {
   const chips = [
@@ -8758,11 +8782,26 @@ function pvFiltered() {
   return list.sort((a, b) => a.name.localeCompare(b.name, getLang() === 'fr' ? 'fr' : 'en', { numeric: true }));
 }
 
+function renderPvScenes(p, scene) {
+  if (!els.pvScenes) return;
+  const userChip = p ? `<button type="button" class="pv-scene${scene === 'user' ? ' on' : ''}" data-scene="user" title="${esc(t('pv.yourPhoto'))}">
+      <span class="pv-scene-ph">${p.thumb ? `<img src="${esc(p.thumb)}" alt="">` : ''}</span>
+      <span>${esc(t('pv.yourPhoto'))}</span>
+    </button>` : '';
+  const sampleChips = PV_SAMPLES.map((s) => `<button type="button" class="pv-scene sample${scene === s.id ? ' on' : ''}" data-scene="${s.id}" title="${esc(t(s.label))} — ${esc(t('pv.sampleBadge'))}" aria-label="${esc(t(s.label))} — ${esc(t('pv.sampleBadge'))}">
+      <span class="pv-scene-ph"><img src="${esc(s.file)}" alt="" loading="lazy"></span>
+      <span>${esc(t(s.label))}</span>
+    </button>`).join('');
+  els.pvScenes.innerHTML = userChip + sampleChips;
+  if (els.pvNote) els.pvNote.textContent = scene === 'user' ? '' : t('pv.sampleNote');
+}
+
 function renderPresetsView() {
   if (!els.pvGrid) return;
   pvTarget = state.current || state.selected || photos[0]?.id || null;
   const p = pvTarget ? photoById(pvTarget) : null;
-  els.pvSample.innerHTML = p?.thumb ? `<img src="${esc(p.thumb)}" alt="">` : '';
+  const scene = pvSceneFor(p);
+  renderPvScenes(p, scene);
   els.pvDevelop.disabled = !p;
   els.pvCats.innerHTML = pvChips().map(([id, label]) => `<button type="button" class="pv-cat${pvState.cat === id ? ' on' : ''}" data-pvcat="${esc(id)}">${esc(label)}</button>`).join('');
   const list = pvFiltered();
@@ -8783,9 +8822,11 @@ function renderPresetsView() {
 async function paintPresetThumbs() {
   const token = ++pvToken;
   const p = pvTarget ? photoById(pvTarget) : null;
-  if (!p?.preview) return;
+  const scene = pvSceneFor(p);
   let img;
-  try { img = await loadImage(p.preview); } catch { return; }
+  try {
+    img = scene === 'user' ? await loadImage(p.preview) : await loadImage(pvSample(scene).file);
+  } catch { return; }
   if (token !== pvToken) return;
   for (const card of [...els.pvGrid.querySelectorAll('.preset-card')]) {
     if (token !== pvToken) return;
@@ -9047,9 +9088,16 @@ function bindShell() {
     pvState.cat = c.dataset.pvcat;
     renderPresetsView();
   });
+  els.pvScenes?.addEventListener('click', (e) => {
+    const c = e.target.closest('[data-scene]');
+    if (!c) return;
+    pvState.scene = c.dataset.scene;
+    renderPresetsView();
+  });
   els.pvGrid?.addEventListener('click', (e) => {
     const card = e.target.closest('.preset-card');
     if (!card) return;
+    if (!pvTarget) { toast(t('pv.needPhoto'), 3200); return; }
     applyPresetTo(pvTarget, card.dataset.pid);
   });
   els.pvDevelop?.addEventListener('click', () => {

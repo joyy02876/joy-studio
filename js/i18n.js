@@ -888,6 +888,16 @@ const EN = {
 
   'pv.sub': 'Your creative looks, applied in one click.',
   'pv.openDev': 'Open in Develop',
+  'pv.previewOn': 'Preview on',
+  'pv.yourPhoto': 'Your photo',
+  'pv.scene.portrait': 'Portrait',
+  'pv.scene.landscape': 'Landscape',
+  'pv.scene.street': 'Street',
+  'pv.scene.wedding': 'Wedding',
+  'pv.scene.indoor': 'Indoor',
+  'pv.sampleNote': 'Built-in samples · your photos are never modified',
+  'pv.sampleBadge': 'Sample',
+  'pv.needPhoto': 'Import a photo to apply presets — samples are for preview only.',
   'pv.emptyTitle': 'No presets here yet',
   'pv.emptyLead': 'Built-in looks always ship with JOY STUDIO — try another category, or create a preset from your edits in Develop.',
 };
@@ -1780,6 +1790,16 @@ const FR = {
 
   'pv.sub': 'Vos rendus créatifs, appliqués en un clic.',
   'pv.openDev': 'Ouvrir dans Développement',
+  'pv.previewOn': 'Aperçu sur',
+  'pv.yourPhoto': 'Votre photo',
+  'pv.scene.portrait': 'Portrait',
+  'pv.scene.landscape': 'Paysage',
+  'pv.scene.street': 'Rue',
+  'pv.scene.wedding': 'Mariage',
+  'pv.scene.indoor': 'Intérieur',
+  'pv.sampleNote': 'Exemples intégrés · vos photos ne sont jamais modifiées',
+  'pv.sampleBadge': 'Exemple',
+  'pv.needPhoto': 'Importez une photo pour appliquer un préréglage — les exemples servent uniquement à l’aperçu.',
   'pv.emptyTitle': 'Aucun préréglage ici',
   'pv.emptyLead': 'Les rendus intégrés sont toujours livrés avec JOY STUDIO — essayez une autre catégorie, ou créez un préréglage depuis vos réglages.',
 };
