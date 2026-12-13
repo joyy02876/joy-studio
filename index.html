@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0c0e">
 <title>JOY STUDIO — RAW develop</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0e'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%234c9ffe' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=40">
+<link rel="stylesheet" href="css/style.css?v=43">
 </head>
 <body>
 
@@ -49,6 +49,15 @@
         <option value="name" data-i18n="lib.sort.name">Name</option>
         <option value="date" data-i18n="lib.sort.date">Recent</option>
       </select>
+      <div class="lib-density" id="lib-density" role="group" aria-label="Thumbnail size">
+        <button class="tbtn dens" data-density="compact" title="Small thumbnails" data-i18n-title="lib.densityS">S</button>
+        <button class="tbtn dens" data-density="comfortable" title="Medium thumbnails" data-i18n-title="lib.densityM">M</button>
+        <button class="tbtn dens" data-density="large" title="Large thumbnails" data-i18n-title="lib.densityL">L</button>
+      </div>
+      <label class="lib-date-toggle" title="Show capture date on cards">
+        <input type="checkbox" id="lib-dates">
+        <span data-i18n="lib.dates">Dates</span>
+      </label>
       <span class="ws-pick" data-ws-swatches></span>
       <button class="tbtn" id="lib-cache" data-i18n-title="lib.clearTitle">Cache</button>
       <button class="tbtn" id="lib-new" data-i18n="lib.new">New folder</button>
@@ -64,7 +73,7 @@
       <button class="tbtn" id="lib-sel-move" data-i18n="lib.moveTo">Move to…</button>
       <button class="tbtn" id="lib-sel-export" data-i18n="lib.export">Export</button>
       <button class="tbtn" id="lib-sel-remove" data-i18n="lib.removeLib">Remove from Library</button>
-      <button class="tbtn danger" id="lib-sel-del" data-i18n="lib.deleteDisk">Delete…</button>
+      <button class="tbtn danger" id="lib-sel-del" data-i18n="lib.deleteBrowser">Delete…</button>
       <button class="tbtn" id="lib-sel-clear" data-i18n="lib.selClear">Clear</button>
     </div>
     <div class="lib-intro" id="lib-intro"></div>
@@ -238,6 +247,6 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <div class="ctxmenu" id="ctxmenu" hidden role="menu"></div>
 
-<script type="module" src="js/app.js?v=40"></script>
+<script type="module" src="js/app.js?v=43"></script>
 </body>
 </html>

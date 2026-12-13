@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=40';
-import { createSlider } from './sliders.js?v=40';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=40';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=40';
+import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=43';
+import { createSlider } from './sliders.js?v=43';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=43';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=43';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=40';
-import { createWheel } from './wheels.js?v=40';
+} from './library.js?v=43';
+import { createWheel } from './wheels.js?v=43';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -335,6 +335,8 @@ const els = {
   libIntro: $('#lib-intro'),
   libSearch: $('#lib-search'),
   libSort: $('#lib-sort'),
+  libDensity: [...document.querySelectorAll('#lib-density .tbtn')],
+  libDates: $('#lib-dates'),
   libCache: $('#lib-cache'),
   libNew: $('#lib-new'),
   libImport: $('#lib-import'),
@@ -431,12 +433,29 @@ let pairingOn = readStore(PAIRING_KEY, true) !== false;
 const NAV_KEY = 'joy.libnav.v1';
 const NAV_VIEWS = ['all', 'recent', 'trash', 'folders', 'edited'];
 let libCollection = NAV_VIEWS.includes(readStore(NAV_KEY, 'all')) ? readStore(NAV_KEY, 'all') : 'all';
+const GRID_KEY = 'joy.gridsize.v1';
+const GRID_SIZES = ['compact', 'comfortable', 'large'];
+let libDensity = readStore(GRID_KEY, 'comfortable');
+if (!GRID_SIZES.includes(libDensity)) libDensity = 'comfortable';
+const DATES_KEY = 'joy.dates.v1';
+let libShowDates = readStore(DATES_KEY, false) === true;
+const COVERS_KEY = 'joy.covers.v1';
+const coverChoice = readStore(COVERS_KEY, {}) || {};
+const PAIRSRC_KEY = 'joy.pairsrc.v1';
+const pairPref = readStore(PAIRSRC_KEY, {}) || {};
+const UNPAIR_KEY = 'joy.unpair.v1';
+const unpaired = new Set(readStore(UNPAIR_KEY, []) || []);
 
 const saveTrash = () => { try { localStorage.setItem(TRASH_KEY, JSON.stringify(trash)); } catch { /* private mode */ } };
 const saveVcopies = () => { try { localStorage.setItem(VCOPY_KEY, JSON.stringify(vcopies)); } catch { /* private mode */ } };
 const saveEditHist = () => { try { localStorage.setItem(HIST_KEY, JSON.stringify(editHist)); } catch { /* private mode */ } };
 const savePairing = () => { try { localStorage.setItem(PAIRING_KEY, JSON.stringify(pairingOn)); } catch { /* private mode */ } };
 const saveLibCollection = () => { try { localStorage.setItem(NAV_KEY, JSON.stringify(libCollection)); } catch { /* private mode */ } };
+const saveDensity = () => { try { localStorage.setItem(GRID_KEY, JSON.stringify(libDensity)); } catch { /* private mode */ } };
+const saveDates = () => { try { localStorage.setItem(DATES_KEY, JSON.stringify(libShowDates)); } catch { /* private mode */ } };
+const saveCovers = () => { try { localStorage.setItem(COVERS_KEY, JSON.stringify(coverChoice)); } catch { /* private mode */ } };
+const savePairPref = () => { try { localStorage.setItem(PAIRSRC_KEY, JSON.stringify(pairPref)); } catch { /* private mode */ } };
+const saveUnpaired = () => { try { localStorage.setItem(UNPAIR_KEY, JSON.stringify([...unpaired])); } catch { /* private mode */ } };
 
 function isTrashable(p) {
   return !!(p && p.local && !p.virtualOf && !p.handle && !p.project);
@@ -674,9 +693,14 @@ function groupPairs(list) {
   for (const [key, members] of buckets) {
     const hasRaw = members.some(isRawPhoto);
     const hasJpg = members.some((p) => JPG_FILE_RE.test(insideName(p)));
-    if (members.length > 1 && hasRaw && hasJpg) {
+    if (members.length > 1 && hasRaw && hasJpg && !unpaired.has(key)) {
       const usable = members.filter((p) => !p.failed);
-      const lead = usable.find(isRawPhoto) || usable[0] || members[0];
+      const pref = pairPref[key];
+      let lead = usable.find(isRawPhoto) || usable[0] || members[0];
+      if (pref && usable.length) {
+        const wanted = usable.find((p) => (pref === 'raw') === isRawPhoto(p));
+        if (wanted) lead = wanted;
+      }
       pairIndex.set(key, members.map((m) => m.id));
       out.push({ lead, members, key });
     } else {
@@ -731,6 +755,7 @@ const lib = {
   running: 0,
   opening: false,
   sel: new Set(),
+  focus: '',
   hoverTimer: 0,
 };
 
@@ -742,6 +767,11 @@ const finalize = {
 };
 
 let renderer = null;
+let rendererMode = '';
+let glFailure = null;
+let glNoticeShown = false;
+let glBadge = null;
+const COMPAT_KEY = 'joy.gl2d';
 let currentImage = null;
 let rendererImage = null;
 let croppedCache = { key: '', src: null };
@@ -963,9 +993,118 @@ function setBypass(on) {
 }
 
 /* ------------------------------------------------------------- rendering */
+function compatRequested() {
+  let flag = '';
+  try {
+    const q = new URLSearchParams(location.search).get('gl');
+    if (q === 'off') sessionStorage.setItem(COMPAT_KEY, '1');
+    if (q === 'on') sessionStorage.removeItem(COMPAT_KEY);
+    flag = sessionStorage.getItem(COMPAT_KEY) || '';
+  } catch { /* storage blocked */ }
+  return flag === '1';
+}
+
+/* A canvas that already holds a WebGL context can never hand out a 2D one,
+   so switching to the compatibility renderer swaps in a fresh element. */
+function replaceCanvas() {
+  const old = els.canvas;
+  const fresh = document.createElement('canvas');
+  for (const attr of old.attributes) fresh.setAttribute(attr.name, attr.value);
+  fresh.width = old.width || 2;
+  fresh.height = old.height || 2;
+  old.replaceWith(fresh);
+  els.canvas = fresh;
+  rendererImage = null;
+}
+
+function setRenderBadge(text, warn = false) {
+  if (!els.stageTools) return;
+  if (!text) {
+    glBadge?.remove();
+    glBadge = null;
+    return;
+  }
+  if (!glBadge) {
+    glBadge = document.createElement('button');
+    glBadge.type = 'button';
+    glBadge.id = 'gl-badge';
+    glBadge.className = 'gl-badge';
+    glBadge.addEventListener('click', () => openRenderIssue(glFailure));
+    els.stageTools.insertBefore(glBadge, els.stageTools.firstChild);
+  }
+  glBadge.textContent = text;
+  glBadge.title = t('gl.compatTitle');
+  glBadge.classList.toggle('warn', warn);
+}
+
+function watchContextLoss(r) {
+  r.onLost = () => setRenderBadge(t('gl.restoring'), true);
+  r.onRestored = (err) => {
+    if (err) {
+      console.error('Graphics context restore failed', err);
+      setRenderBadge(t('gl.compatBadge'));
+      return;
+    }
+    rendererImage = null;
+    setRenderBadge(null);
+    if (state.view === 'edit' && state.current) {
+      try { draw(); } catch (e) { console.error(e); }
+    }
+  };
+}
+
 function getRenderer() {
-  if (!renderer) renderer = new Renderer(els.canvas);
+  if (renderer) return renderer;
+  if (compatRequested()) {
+    replaceCanvas();
+    renderer = new Renderer2D(els.canvas);
+    rendererMode = '2d';
+    setRenderBadge(t('gl.compatBadge'));
+    return renderer;
+  }
+  try {
+    renderer = new Renderer(els.canvas);
+    rendererMode = 'gl';
+    setRenderBadge(null);
+    watchContextLoss(renderer);
+  } catch (err) {
+    console.error('WebGL2 renderer failed', err);
+    glFailure = err;
+    replaceCanvas();
+    renderer = new Renderer2D(els.canvas);
+    rendererMode = '2d';
+    setRenderBadge(t('gl.compatBadge'));
+    if (!glNoticeShown) {
+      glNoticeShown = true;
+      setTimeout(() => openRenderIssue(err), 80);
+    }
+  }
   return renderer;
+}
+
+window.__joyGL = () => ({
+  mode: rendererMode,
+  failure: glFailure?.kind || '',
+  line: glFailure?.shader?.line || 0,
+  info: glFailure?.glinfo || renderer?.info || null,
+  webgl2: webgl2Available(),
+});
+
+function use2DForExport() {
+  return rendererMode === '2d' || compatRequested() || !webgl2Available();
+}
+
+function renderToCompat(img, params, w, h, bypass = false) {
+  if (!use2DForExport()) {
+    try {
+      return Renderer.renderTo(img, params, w, h, bypass);
+    } catch (err) {
+      console.error('WebGL export failed, falling back to CPU pipeline', err);
+      if (!glFailure) glFailure = err;
+      setRenderBadge(t('gl.compatBadge'));
+    }
+  }
+  return Renderer2D.renderTo(img, params, w, h, bypass);
 }
 
 function fitCanvas(src = currentImage) {
@@ -980,6 +1119,12 @@ function fitCanvas(src = currentImage) {
   const cssH = Math.max(1, Math.floor(src.height * scale));
   els.canvas.style.width = `${cssW}px`;
   els.canvas.style.height = `${cssH}px`;
+  if (renderer?.mode === '2d') {
+    const cap = window.innerWidth <= 900 ? 1000 : 1280;
+    const k = Math.min(1, cap / Math.max(cssW, cssH));
+    renderer.resize(Math.max(1, Math.round(cssW * k)), Math.max(1, Math.round(cssH * k)));
+    return;
+  }
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   renderer?.resize(Math.round(cssW * dpr), Math.round(cssH * dpr));
 }
@@ -1601,19 +1746,13 @@ function requestDeleteCurrent() {
   openCullDelete([id]);
 }
 
-function diskBacked(id) {
-  const p = photoById(id);
-  return !!(p && p.dir && typeof p.dir.removeEntry === 'function' && p.handle);
-}
-
 function openCullDelete(ids, opts = {}) {
   const list = ids.map(photoById).filter(Boolean);
   if (!list.length) { toast(t('rejected.none')); return; }
   const size = list.reduce((n, p) => n + (+p.size || 0), 0);
-  const allDisk = list.every((p) => diskBacked(p.id));
   const dirNames = [...new Set(list.map((p) => p.srcName).filter(Boolean))];
-  const dest = allDisk && dirNames.length
-    ? t('del.destDisk', { name: dirNames.join(', ') })
+  const dest = dirNames.length
+    ? t('del.destJoyDir', { name: dirNames.join(', ') })
     : t('del.destJoy');
   openModal(`<h3>${list.length > 1 ? t('del.title') : t('del.reqTitle')}</h3>
     <div class="fin-stats">
@@ -1626,56 +1765,16 @@ function openCullDelete(ids, opts = {}) {
     <p class="mnote">${t('del.note')}</p>
     <div class="del-actions">
       <button class="tbtn primary" id="cd-remove">${t('del.remove')}</button>
-      ${allDisk ? `<button class="tbtn danger" id="cd-disk">${t('del.disk')}</button>` : ''}
       <button class="tbtn" id="cd-cancel">${t('del.cancel')}</button>
-    </div>
-    <div class="del-perm" id="cd-perm" hidden>
-      <p class="mnote">${t('del.diskNote')}</p>
-      <div class="del-perm-row">
-        <input id="cd-confirm" class="savename" autocomplete="off" spellcheck="false" placeholder="DELETE" aria-label="DELETE">
-        <button class="tbtn danger" id="cd-go" disabled>${t('del.go')}</button>
-      </div>
     </div>
     <p class="mnote" id="cd-msg"></p>`);
 
-  const msg = $('#cd-msg');
   $('#cd-cancel').onclick = closeModal;
   $('#cd-remove').onclick = () => {
     for (const p of list) removeFromCull(p.id, { quiet: true, recoverable: true });
     closeModal();
     toast(list.length === 1 ? t('del.doneOne') : t('del.done', { n: list.length }), 3200);
   };
-  const diskBtn = $('#cd-disk');
-  if (diskBtn) {
-    diskBtn.onclick = () => {
-      const perm = $('#cd-perm');
-      perm.hidden = false;
-      $('#cd-confirm').focus();
-    };
-    const input = $('#cd-confirm');
-    const go = $('#cd-go');
-    input.addEventListener('input', () => { go.disabled = input.value.trim().toUpperCase() !== 'DELETE'; });
-    go.onclick = async () => {
-      go.disabled = true;
-      let done = 0;
-      let failed = 0;
-      for (const p of list) {
-        try {
-          if (!(await ensurePermission(p.dir, 'readwrite'))) throw new Error('permission');
-          await p.dir.removeEntry(p.handle.name);
-          removeFromCull(p.id, { quiet: true });
-          done += 1;
-        } catch (err) {
-          console.warn('Cull delete failed', p.id, err);
-          failed += 1;
-        }
-      }
-      closeModal();
-      toast(failed
-        ? t('del.partial', { done, failed })
-        : done === 1 ? t('del.diskDoneOne') : t('del.diskDone', { n: done }), 3600);
-    };
-  }
 }
 
 function openRejectedDialog() {
@@ -2206,7 +2305,7 @@ async function jpegFor(p) {
     w = Math.max(1, Math.round(w * s));
     h = Math.max(1, Math.round(h * s));
   }
-  const canvas = Renderer.renderTo(base, toGL(edit), w, h);
+  const canvas = renderToCompat(base, toGL(edit), w, h);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
   canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
   if (!blob) throw new Error('JPEG encoding failed');
@@ -2397,9 +2496,42 @@ async function showLibrary() {
   renderLibrary();
 }
 
+function applyGridPrefs() {
+  const g = els.libGrid;
+  if (!g) return;
+  g.classList.toggle('dens-compact', libDensity === 'compact');
+  g.classList.toggle('dens-large', libDensity === 'large');
+  if (els.libDates) els.libDates.checked = libShowDates;
+  for (const b of els.libDensity || []) b.classList.toggle('on', b.dataset.density === libDensity);
+}
+
+/* Chunked paint keeps a 10 000-photo collection responsive: the first screenful
+   is synchronous, the rest streams in during idle frames. Offscreen cards also
+   skip layout/paint via content-visibility (see .lib-grid > .card). */
+const GRID_CHUNK = 80;
+let gridPaintToken = 0;
+function paintGrid(parts, after) {
+  const token = ++gridPaintToken;
+  const g = els.libGrid;
+  g.innerHTML = parts.slice(0, GRID_CHUNK).join('');
+  after?.();
+  if (parts.length <= GRID_CHUNK) return;
+  let i = GRID_CHUNK;
+  const step = () => {
+    if (token !== gridPaintToken || state.view !== 'library') return;
+    const end = Math.min(parts.length, i + GRID_CHUNK);
+    g.insertAdjacentHTML('beforeend', parts.slice(i, end).join(''));
+    i = end;
+    after?.();
+    if (i < parts.length) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 function renderLibrary() {
   if (state.view !== 'library') return;
   cancelFolderHover();
+  applyGridPrefs();
   lib.search = (els.libSearch.value || '').trim().toLowerCase();
   els.libSort.value = lib.sort;
   els.libCrumbs.hidden = libCollection !== 'folders';
@@ -2426,6 +2558,19 @@ function setLibCollection(view) {
 
 const addedOf = (p) => +p.added || +p.importedAt || +p.time || 0;
 const hasEdits = (p) => !!p && !sameEdit(ensureEdit(p.id), DEFAULTS);
+const pad2 = (n) => String(n).padStart(2, '0');
+function shotDate(p) {
+  const t = +p?.time || Date.parse(p?.taken || '') || 0;
+  if (!t) return '';
+  const d = new Date(t);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function dateOf(ms) {
+  const t = +ms || 0;
+  if (!t) return '';
+  const d = new Date(t);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
 
 function collectionList() {
   const q = lib.search;
@@ -2440,7 +2585,7 @@ function collectionList() {
 
 function renderPhotoGrid(list) {
   const groups = groupPairs(list);
-  els.libGrid.innerHTML = groups.map((g) => g.members.length > 1 ? pairCard(g) : loosePhotoCard(g.lead)).join('');
+  paintGrid(groups.map((g) => g.members.length > 1 ? pairCard(g) : loosePhotoCard(g.lead)), observeThumbs);
 }
 
 function emptyCollection(q, title, hint, action = '') {
@@ -2622,20 +2767,37 @@ function openPairModal(key) {
   const ids = pairIndex.get(key) || [];
   const members = ids.map(photoById).filter(Boolean);
   if (members.length < 2) return;
+  const pref = pairPref[key];
+  const defRaw = pref ? pref === 'raw' : true;
   const rows = members.map((p) => {
     const ext = splitName(insideName(p)).ext.replace('.', '').toUpperCase() || 'IMG';
-    return `<div class="vrow">
+    const isDefault = (defRaw === isRawPhoto(p)) && !p.failed;
+    return `<div class="vrow${isDefault ? ' cur' : ''}">
       ${p.thumb ? `<img src="${p.thumb}" alt="">` : '<span class="vph"></span>'}
-      <div class="vmeta"><div class="vname">${esc(ext)}</div>
+      <div class="vmeta"><div class="vname">${esc(ext)}${isDefault ? ` <span class="pair-def">${esc(t('pair.default'))}</span>` : ''}</div>
         <div class="vsub">${esc(insideName(p))} · ${p.width}×${p.height}${p.failed ? ` · ${esc(t('pfail.cardHint'))}` : ''}</div></div>
-      <div class="vacts"><button class="tbtn" data-pair-open="${esc(p.id)}">${esc(p.failed ? t('pfail.retry') : t('vc.open'))}</button></div>
+      <div class="vacts">
+        <button class="tbtn" data-pair-open="${esc(p.id)}">${esc(p.failed ? t('pfail.retry') : t('vc.open'))}</button>
+        ${p.failed ? '' : `<button class="tbtn" data-pair-default="${esc(p.id)}"${isDefault ? ' disabled' : ''}>${esc(t('pair.makeDefault'))}</button>`}
+      </div>
     </div>`;
   }).join('');
   openModal(`<h3>${esc(t('pair.title'))}</h3>
     <p class="mnote">${esc(t('pair.note'))}</p>
     <div class="vlist">${rows}</div>
-    <div class="fin-actions"><button class="tbtn" id="pair-close">${esc(t('fin.close'))}</button></div>`);
+    <p class="mnote">${esc(t('pair.sepNote'))}</p>
+    <div class="fin-actions">
+      <button class="tbtn danger" id="pair-sep">${esc(t('pair.separate'))}</button>
+      <button class="tbtn" id="pair-close">${esc(t('fin.close'))}</button>
+    </div>`);
   $('#pair-close').onclick = closeModal;
+  $('#pair-sep').onclick = () => {
+    unpaired.add(key);
+    saveUnpaired();
+    closeModal();
+    renderLibrary();
+    toast(t('pair.separated'), 3000);
+  };
   for (const b of els.modalBox.querySelectorAll('[data-pair-open]')) {
     b.addEventListener('click', () => {
       const id = b.dataset.pairOpen;
@@ -2643,6 +2805,17 @@ function openPairModal(key) {
       const p = photoById(id);
       if (p?.failed) retryPreview(id);
       else openPhoto(id);
+    });
+  }
+  for (const b of els.modalBox.querySelectorAll('[data-pair-default]')) {
+    b.addEventListener('click', () => {
+      const p = photoById(b.dataset.pairDefault);
+      if (!p) return;
+      pairPref[key] = isRawPhoto(p) ? 'raw' : 'jpg';
+      savePairPref();
+      closeModal();
+      renderLibrary();
+      toast(t('pair.defaultSet', { name: insideName(p) }), 2800);
     });
   }
 }
@@ -2733,7 +2906,13 @@ let altCanvas = null;
 function getAltRenderer() {
   if (!altRenderer) {
     altCanvas = document.createElement('canvas');
-    altRenderer = new Renderer(altCanvas);
+    try {
+      altRenderer = new Renderer(altCanvas);
+    } catch (err) {
+      console.error('Version preview renderer failed, using CPU pipeline', err);
+      altCanvas = document.createElement('canvas');
+      altRenderer = new Renderer2D(altCanvas);
+    }
   }
   return altRenderer;
 }
@@ -2950,14 +3129,15 @@ function renderSelBar() {
   els.libSelCount.textContent = tN('lib.selN', n);
   const inFolder = lib.stack.length > 0;
   els.libSelRemove.textContent = inFolder ? t('lib.removeLib') : t('lib.removeBrowser');
-  els.libSelDel.textContent = inFolder ? t('lib.deleteDisk') : t('lib.deleteBrowser');
+  els.libSelDel.textContent = t('lib.deleteBrowser');
   els.libSelMove.hidden = !lib.folders.length;
 }
 
 function folderMeta(f) {
   const count = lib.counts.get(f.id);
   if (count == null) return '<span class="fperm">…</span>';
-  return `<span>${esc(tN('lib.photosN', count))}</span>`;
+  const date = dateOf(f.addedAt);
+  return `<span>${esc(tN('lib.photosN', count))}${date ? ` · ${esc(date)}` : ''}</span>`;
 }
 
 function folderCard(f) {
@@ -3001,8 +3181,7 @@ function renderRoot() {
     els.libGrid.innerHTML = `<div class="lib-empty"><b>${q ? esc(t('lib.noMatch')) : esc(t('lib.empty'))}</b><br>${esc(t('lib.emptyHint'))}</div>`;
     return;
   }
-  els.libGrid.innerHTML = parts.join('');
-  for (const f of list) primeFolder(f);
+  paintGrid(parts, () => { for (const f of list) primeFolder(f); });
 }
 
 async function primeFolder(f) {
@@ -3026,7 +3205,9 @@ async function primeFolder(f) {
   if (lib.coverPending.has(f.id)) return;
   lib.coverPending.add(f.id);
   try {
-    const blob = await thumbForHandle(files[0], `cover:${f.id}:${files[0].name}`);
+    const wanted = coverChoice[f.id];
+    const target = (wanted && files.find((x) => x.name === wanted)) || files[0];
+    const blob = await thumbForHandle(target, `cover:${f.id}:${target.name}`);
     const url = URL.createObjectURL(blob);
     lib.covers.set(f.id, url);
     const img = els.libGrid.querySelector(`.fcard[data-fid="${f.id}"] .fcover`);
@@ -3035,6 +3216,88 @@ async function primeFolder(f) {
     /* no cover */
   } finally {
     lib.coverPending.delete(f.id);
+  }
+}
+
+async function setFolderCover(f, entry) {
+  const blob = await thumbForHandle(entry, `cover:${f.id}:${entry.name}`);
+  const url = URL.createObjectURL(blob);
+  const old = lib.covers.get(f.id);
+  if (old) URL.revokeObjectURL(old);
+  lib.covers.set(f.id, url);
+  coverChoice[f.id] = entry.name;
+  saveCovers();
+  const img = els.libGrid.querySelector(`.fcard[data-fid="${f.id}"] .fcover`);
+  if (img) img.innerHTML = `<img src="${url}" alt="" class="ready">`;
+}
+
+function setCoverFromKey(key) {
+  if (!key.startsWith('f:') || !lib.stack.length) return;
+  const name = key.slice(2);
+  const entry = lib.files.find((x) => x.name === name);
+  const f = lib.stack[lib.stack.length - 1];
+  if (!entry || !f) return;
+  setFolderCover(f, entry)
+    .then(() => toast(t('lib.coverSet'), 2200))
+    .catch((err) => { console.warn('Cover failed', err); toast(t('lib.coverEmpty'), 2600); });
+}
+
+async function openCoverPicker(f) {
+  if (!f.handle) return;
+  if (!(await ensurePermission(f.handle, 'read'))) { toast(t('lib.needPerm'), 3200); return; }
+  let files = [];
+  try { files = (await listDirectory(f.handle)).files; } catch { /* unreadable */ }
+  if (!files.length) { toast(t('lib.coverEmpty'), 2800); return; }
+  const top = files.slice(0, 60);
+  const temp = [];
+  openModal(`<h3>${esc(t('lib.coverTitle'))}</h3>
+    <p class="mnote">${esc(t('lib.coverHint'))}</p>
+    <div class="cover-grid" id="cover-grid">${top.map((e) => `
+      <button class="cover-pick${coverChoice[f.id] === e.name ? ' on' : ''}" data-cover="${esc(e.name)}" title="${esc(e.name)}">
+        <img src="${lib.thumbs.get(e.name) || ''}" alt="" loading="lazy">
+      </button>`).join('')}</div>
+    <div class="fin-actions">
+      <button class="tbtn" id="cover-auto">${esc(t('lib.coverAuto'))}</button>
+      <button class="tbtn" id="cover-cancel">${esc(t('lib.cancel'))}</button>
+    </div>`);
+  const grid = $('#cover-grid');
+  const close = () => { for (const u of temp) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } } };
+  grid.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-cover]');
+    if (!btn) return;
+    const entry = top.find((x) => x.name === btn.dataset.cover);
+    if (!entry) return;
+    try {
+      await setFolderCover(f, entry);
+      toast(t('lib.coverSet'), 2200);
+    } catch (err) {
+      console.warn('Cover failed', err);
+      toast(t('lib.coverEmpty'), 2600);
+    }
+    close();
+    closeModal();
+    primeFolder(f);
+  });
+  $('#cover-auto').onclick = async () => {
+    delete coverChoice[f.id];
+    saveCovers();
+    const old = lib.covers.get(f.id);
+    if (old) { URL.revokeObjectURL(old); lib.covers.delete(f.id); }
+    close();
+    closeModal();
+    primeFolder(f);
+  };
+  $('#cover-cancel').onclick = () => { close(); closeModal(); };
+  // Fill missing thumbnails without blocking the dialog.
+  for (const e of top) {
+    if (lib.thumbs.get(e.name)) continue;
+    thumbForHandle(e, `coverpick:${f.id}:${e.name}`).then((blob) => {
+      if (!grid.isConnected) return;
+      const url = URL.createObjectURL(blob);
+      temp.push(url);
+      const img = grid.querySelector(`[data-cover="${CSS.escape(e.name)}"] img`);
+      if (img) img.src = url;
+    }).catch(() => { /* unreadable */ });
   }
 }
 
@@ -3066,7 +3329,7 @@ function loosePhotoCard(p) {
     </div>
     <div class="card-info">
       <div class="card-name"><span>${esc(p.title || p.file)}</span></div>
-      <div class="card-meta">${p.failed ? esc(t('pfail.cardHint')) : `${esc(t('lib.individual'))}${p.size ? ` · ${esc(fmtBytes(p.size))}` : ''}`}</div>
+      <div class="card-meta">${p.failed ? esc(t('pfail.cardHint')) : `${esc(t('lib.individual'))}${p.size ? ` · ${esc(fmtBytes(p.size))}` : ''}${libShowDates && shotDate(p) ? ` · ${esc(shotDate(p))}` : ''}`}</div>
     </div>
   </article>`;
 }
@@ -3086,9 +3349,223 @@ function pairCard(entry) {
     </div>
     <div class="card-info">
       <div class="card-name"><span>${esc(p.title || p.file)}</span></div>
-      <div class="card-meta">${esc(t('pair.meta', { formats }))} · ${esc(tN('lib.photosN', members.length))}</div>
+      <div class="card-meta">${esc(t('pair.meta', { formats }))} · ${esc(tN('lib.photosN', members.length))}${libShowDates && shotDate(p) ? ` · ${esc(shotDate(p))}` : ''}</div>
     </div>
   </article>`;
+}
+
+/* ------------------------------------------------------------ quick look */
+let ql = null;
+const qlEl = () => document.getElementById('ql');
+const qlOpen = () => { const el = qlEl(); return !!(el && !el.hidden); };
+
+function quickLookItems() {
+  if (lib.stack.length) {
+    return lib.files.filter((f) => !isHidden(f.name)).map((f) => ({ kind: 'file', name: f.name, entry: f }));
+  }
+  return collectionList().map((p) => ({ kind: 'photo', p }));
+}
+
+function qlKeyOf(it) {
+  return it.kind === 'photo' ? `p:${it.p.id}` : `f:${it.name}`;
+}
+
+function buildQuickLook() {
+  let el = qlEl();
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'ql';
+  el.className = 'ql';
+  el.hidden = true;
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.innerHTML = `<div class="ql-top">
+      <div class="ql-name" id="ql-name"></div>
+      <div class="ql-badge" id="ql-badge"></div>
+      <span class="sp"></span>
+      <span class="ql-count" id="ql-count"></span>
+      <button class="tbtn" id="ql-close" aria-label="${esc(t('ql.close'))}">✕</button>
+    </div>
+    <div class="ql-stage" id="ql-stage"><div class="ql-frame" id="ql-frame"><img id="ql-img" alt=""></div></div>
+    <div class="ql-bar">
+      <button class="tbtn" id="ql-prev" aria-label="previous">‹</button>
+      <button class="tbtn" id="ql-zo" aria-label="${esc(t('ql.zoomOut'))}">−</button>
+      <button class="tbtn" id="ql-fit">${esc(t('ql.fit'))}</button>
+      <button class="tbtn" id="ql-zi" aria-label="${esc(t('ql.zoomIn'))}">+</button>
+      <button class="tbtn" id="ql-next" aria-label="next">›</button>
+      <span class="ql-hint">${esc(t('ql.hint'))}</span>
+    </div>`;
+  document.body.appendChild(el);
+  $('#ql-close').addEventListener('click', closeQuickLook);
+  $('#ql-prev').addEventListener('click', () => qlStep(-1));
+  $('#ql-next').addEventListener('click', () => qlStep(1));
+  $('#ql-zi').addEventListener('click', () => qlZoom(1.35));
+  $('#ql-zo').addEventListener('click', () => qlZoom(1 / 1.35));
+  $('#ql-fit').addEventListener('click', () => { if (ql) { ql.zoom = 1; qlZoom(1); } });
+  $('#ql-stage').addEventListener('wheel', (e) => {
+    e.preventDefault();
+    qlZoom(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }, { passive: false });
+  const stage = $('#ql-stage');
+  let drag = null;
+  stage.addEventListener('pointerdown', (e) => {
+    if (!ql || ql.zoom <= 1.01) return;
+    e.preventDefault();
+    stage.setPointerCapture(e.pointerId);
+    stage.classList.add('dragging');
+    drag = { x: e.clientX, y: e.clientY, px: ql.pan.x, py: ql.pan.y };
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!drag || !ql) return;
+    ql.pan.x = drag.px + (e.clientX - drag.x);
+    ql.pan.y = drag.py + (e.clientY - drag.y);
+    qlFrame();
+  });
+  const endDrag = (e) => {
+    if (!drag) return;
+    drag = null;
+    stage.classList.remove('dragging');
+    try { stage.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+  };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  el.addEventListener('click', (e) => { if (e.target === el) closeQuickLook(); });
+  return el;
+}
+
+function qlFrame() {
+  const img = $('#ql-img');
+  const stage = $('#ql-stage');
+  const frame = $('#ql-frame');
+  if (!img || !stage || !frame || !ql) return;
+  const nw = img.naturalWidth || 1;
+  const nh = img.naturalHeight || 1;
+  const pad = 32;
+  const fit = Math.min((stage.clientWidth - pad) / nw, (stage.clientHeight - pad) / nh, 1);
+  ql.fitScale = fit > 0 ? fit : 0.2;
+  const w = Math.round(nw * ql.fitScale * ql.zoom);
+  const h = Math.round(nh * ql.fitScale * ql.zoom);
+  frame.style.width = `${w}px`;
+  frame.style.height = `${h}px`;
+  const maxX = Math.max(0, (w - (stage.clientWidth - pad)) / 2);
+  const maxY = Math.max(0, (h - (stage.clientHeight - pad)) / 2);
+  ql.pan.x = clamp(ql.pan.x, -maxX, maxX);
+  ql.pan.y = clamp(ql.pan.y, -maxY, maxY);
+  frame.style.transform = `translate(${Math.round(ql.pan.x)}px, ${Math.round(ql.pan.y)}px)`;
+  stage.classList.toggle('zoomed', ql.zoom > 1.01);
+}
+
+function qlZoom(factor) {
+  if (!ql) return;
+  ql.zoom = clamp(ql.zoom * factor, 1, 8);
+  if (ql.zoom <= 1.01) { ql.pan.x = 0; ql.pan.y = 0; }
+  qlFrame();
+  const badge = $('#ql-badge');
+  if (badge && ql.baseBadge) badge.textContent = ql.zoom > 1.01 ? `${ql.baseBadge} · ${Math.round(ql.zoom * 100)}%` : ql.baseBadge;
+}
+
+async function openQuickLook() {
+  if (state.view !== 'library' || libCollection === 'trash' || qlOpen()) return;
+  const items = quickLookItems();
+  if (!items.length) return;
+  let idx = 0;
+  const focusKey = lib.focus || (lib.sel.size ? [...lib.sel][0] : '');
+  if (focusKey) {
+    const i = items.findIndex((it) => qlKeyOf(it) === focusKey);
+    if (i >= 0) idx = i;
+  }
+  ql = { items, idx, zoom: 1, pan: { x: 0, y: 0 }, urls: [], token: 0, baseBadge: '' };
+  buildQuickLook().hidden = false;
+  await loadQuickLook();
+}
+
+async function loadQuickLook() {
+  if (!ql) return;
+  const token = ++ql.token;
+  for (const u of ql.urls) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+  ql.urls = [];
+  const it = ql.items[ql.idx];
+  if (!it) return;
+  const img = $('#ql-img');
+  const name = $('#ql-name');
+  const badge = $('#ql-badge');
+  const count = $('#ql-count');
+  ql.zoom = 1;
+  ql.pan.x = 0;
+  ql.pan.y = 0;
+  let src = '';
+  let dims = '';
+  const formats = [];
+  if (it.kind === 'photo') {
+    const p = it.p;
+    src = p.preview || p.large || p.originalUrl || '';
+    if (p.width && p.height) dims = `${p.width}×${p.height}`;
+    formats.push(isRawPhoto(p) ? t('ql.raw') : t('ql.jpg'));
+    if (p.virtualOf) formats.push(t('vc.original'));
+    for (const [key, ids] of pairIndex) {
+      if (!ids.includes(p.id)) continue;
+      const others = ids.map(photoById).filter((m) => m && m.id !== p.id);
+      for (const m of others) formats.push(isRawPhoto(m) ? t('ql.raw') : t('ql.jpg'));
+      break;
+    }
+    name.textContent = insideName(p) || p.title || '';
+  } else {
+    name.textContent = it.name;
+    const rawName = /\.(cr2|cr3|nef|arw|dng|raf|orf|rw2|pef|srw|3fr|x3f|rwl|nrw)$/i.test(it.name);
+    formats.push(((it.name.match(/\.([^.]+)$/) || [])[1] || '').toUpperCase());
+    if (rawName) {
+      formats.unshift(t('ql.raw'));
+      src = lib.thumbs.get(it.name) || '';
+    } else {
+      try {
+        const file = await it.entry.handle.getFile();
+        if (token !== ql.token) return;
+        src = URL.createObjectURL(file);
+        ql.urls.push(src);
+      } catch {
+        src = lib.thumbs.get(it.name) || '';
+      }
+    }
+  }
+  img.onload = () => {
+    if (token !== ql.token) return;
+    if (!dims && img.naturalWidth) dims = `${img.naturalWidth}×${img.naturalHeight}`;
+    const parts = [dims, ...formats].filter(Boolean);
+    ql.baseBadge = parts.join(' · ');
+    badge.textContent = ql.baseBadge;
+    qlFrame();
+  };
+  img.src = src;
+  img.alt = name.textContent;
+  badge.textContent = [dims, ...formats].filter(Boolean).join(' · ');
+  count.textContent = t('ql.count', { i: ql.idx + 1, n: ql.items.length });
+  qlFrame();
+}
+
+function qlStep(delta) {
+  if (!ql) return;
+  ql.idx = (ql.idx + delta + ql.items.length) % ql.items.length;
+  loadQuickLook();
+}
+
+function closeQuickLook() {
+  if (!ql) return;
+  const el = qlEl();
+  if (el) el.hidden = true;
+  for (const u of ql.urls) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+  const img = $('#ql-img');
+  if (img) img.removeAttribute('src');
+  ql = null;
+}
+
+function quickLookKey(e) {
+  const k = e.key;
+  if (k === ' ' || k === 'Escape') { e.preventDefault(); closeQuickLook(); }
+  else if (k === 'ArrowRight' || k === 'ArrowDown') { e.preventDefault(); qlStep(1); }
+  else if (k === 'ArrowLeft' || k === 'ArrowUp') { e.preventDefault(); qlStep(-1); }
+  else if (k === '+' || k === '=') { e.preventDefault(); qlZoom(1.35); }
+  else if (k === '-' || k === '_') { e.preventDefault(); qlZoom(1 / 1.35); }
+  else if (k === '0') { e.preventDefault(); if (ql) { ql.zoom = 1; qlZoom(1); } }
 }
 
 function renderFolder() {
@@ -3112,11 +3589,11 @@ function renderFolder() {
     const ext = (f.name.match(/\.([^.]+)$/) || [])[1] || '';
     cards.push(photoCard(f, ext.toUpperCase()));
   }
-  els.libGrid.innerHTML = cards.length
-    ? cards.join('')
-    : `<div class="lib-empty">${esc(q ? t('lib.emptyPhotoMatch') : t('lib.emptyFolder'))}</div>`;
-  observeThumbs();
-  renderSelBar();
+  if (!cards.length) {
+    els.libGrid.innerHTML = `<div class="lib-empty">${esc(q ? t('lib.emptyPhotoMatch') : t('lib.emptyFolder'))}</div>`;
+    return;
+  }
+  paintGrid(cards, () => { observeThumbs(); renderSelBar(); });
 }
 
 /* -------------------------------------------------- library multi-select */
@@ -3175,13 +3652,14 @@ function photoContextMenu(key, x, y) {
   items.push(
     { label: t('lib.renamePhoto'), run: () => (isLoose ? renameLooseDialog(key.slice(2)) : openRenameFile(key.slice(2))) },
   );
+  if (!isLoose && lib.stack.length) items.push({ label: t('lib.setCover'), run: () => setCoverFromKey(key) });
   if (lib.folders.length) items.push({ label: t('lib.moveTo'), run: () => moveSelected(keys) });
   items.push(
     { label: keys.length > 1 ? t('lib.exportN', { n: keys.length }) : t('lib.export'), run: () => exportSelected(keys) },
     { sep: true },
     { label: t('lib.reveal'), run: () => revealInfo(key) },
     { label: isLoose ? t('lib.removeBrowser') : t('lib.removeLib'), run: () => removeSelected(keys) },
-    { label: isLoose ? t('lib.deleteBrowser') : t('lib.deleteDisk'), danger: true, run: () => deleteSelected(keys) },
+    { label: t('lib.deleteBrowser'), danger: true, run: () => deleteSelected(keys) },
   );
   openCtxMenu(x, y, items);
 }
@@ -3191,6 +3669,7 @@ function folderContextMenu(id, x, y) {
   if (!f) return;
   openCtxMenu(x, y, [
     { label: t('lib.open'), run: () => openRegisteredFolder(id) },
+    { label: t('lib.coverTitle'), run: () => openCoverPicker(f) },
     { label: t('lib.rename'), run: () => renameFolderDialog(f) },
     { sep: true },
     { label: t('lib.reveal'), run: () => revealInfo(null, f.name) },
@@ -3580,15 +4059,17 @@ async function deleteSelected(keys) {
       }
     }
   }
-  const dest = inFolder
-    ? t('lib.deleteDestDisk', { name: lib.stack.map((s) => s.name).join(' / ') })
-    : t('lib.deleteDestBrowser');
+  const folderName = esc(lib.stack.map((s) => s.name).join(' / '));
+  const dest = [
+    fileKeys.length && inFolder ? t('lib.deleteDestFolder', { name: folderName }) : '',
+    looseKeys.length ? t('lib.deleteDestBrowser') : '',
+  ].filter(Boolean).join('<br>');
   openModal(`<h3>${t('lib.deleteTitle')}</h3>
     <div class="fin-stats">
       <div class="fin-stat"><b>${keys.length}</b><span>${t('lib.photoWord')}</span></div>
       <div class="fin-stat"><b>${esc(fmtBytes(size))}</b><span>${t('lib.sizeWord')}</span></div>
     </div>
-    <p class="mnote">${esc(dest)}</p>
+    <p class="mnote">${dest}</p>
     <p class="mnote warn">${t('lib.deleteNote')}</p>
     <div class="fin-row"><input id="ld-confirm" class="fin-name" placeholder="${esc(t('fin.confirmPh'))}" autocomplete="off" spellcheck="false" aria-label="DELETE"></div>
     <div class="fin-actions">
@@ -3607,25 +4088,11 @@ async function deleteSelected(keys) {
     go.disabled = true;
     let done = 0;
     const errs = [];
-    if (fileKeys.length) {
-      const dir = lib.stack[lib.stack.length - 1]?.handle;
-      if (!dir || !(await ensurePermission(dir, 'readwrite'))) {
-        toast(t('lib.needPerm'), 3600);
-        closeModal();
-        return;
-      }
-      for (const key of fileKeys) {
-        try {
-          await dir.removeEntry(key.slice(2));
-          libHidden[hiddenKey(key.slice(2))] = Date.now();
-          done += 1;
-        } catch (err) {
-          console.warn('Delete failed', err);
-          errs.push(key);
-        }
-      }
-      saveLibHidden();
+    for (const key of fileKeys) {
+      libHidden[hiddenKey(key.slice(2))] = Date.now();
+      done += 1;
     }
+    if (fileKeys.length) saveLibHidden();
     for (const key of looseKeys) {
       try {
         await removeLocal(key.slice(2));
@@ -3646,7 +4113,9 @@ async function deleteSelected(keys) {
     renderLibrary();
     toast(errs.length
       ? t('lib.deletePartial', { done, failed: errs.length })
-      : tN('lib.deletedN', done), 4200);
+      : fileKeys.length && !looseKeys.length ? tN('lib.hiddenN', done)
+      : looseKeys.length && !fileKeys.length ? tN('lib.deletedN', done)
+      : tN('lib.removedN', done), 4200);
   };
 }
 
@@ -4001,12 +4470,14 @@ function openFolderMenu(id) {
   openModal(`<h3>${esc(f.name)}</h3>
     <div class="mrow">
       <button class="tbtn" id="fm-open">${t('lib.open')}</button>
+      <button class="tbtn" id="fm-cover">${t('lib.coverTitle')}</button>
       <button class="tbtn" id="fm-rename">${t('lib.rename')}</button>
       <button class="tbtn" id="fm-forget">${t('lib.forget')}</button>
       <button class="tbtn" id="fm-cancel">${t('lib.cancel')}</button>
     </div>`);
   $('#fm-cancel').onclick = closeModal;
   $('#fm-open').onclick = () => { closeModal(); openRegisteredFolder(id); };
+  $('#fm-cover').onclick = () => { closeModal(); openCoverPicker(f); };
   $('#fm-rename').onclick = () => renameFolderDialog(f);
   $('#fm-forget').onclick = () => forgetFolderDialog(f);
 }
@@ -5963,7 +6434,7 @@ async function enterEdit(id) {
     draw();
   } catch (err) {
     console.error('Develop render failed', err);
-    openRenderIssue(p, err);
+    openRenderIssue(err);
   }
 }
 
@@ -5996,12 +6467,68 @@ function openPreviewIssue(p, err) {
   };
 }
 
-function openRenderIssue(p, err) {
+function glReason(err) {
+  const kind = err?.kind || '';
+  if (kind === 'webgl2-missing') return t('gl.reasonMissing');
+  if (kind === 'shader-compile') return t('gl.reasonCompile');
+  if (kind === 'shader-link') return t('gl.reasonLink');
+  if (kind === 'context-lost') return t('gl.reasonLost');
+  return t('gl.reasonGeneric');
+}
+
+function openRenderIssue(err) {
+  const sh = err?.shader;
+  const line = sh?.line || 0;
+  const excerpt = sh?.source ? shaderExcerpt(sh.source, line) : '';
+  const info = err?.glinfo || {};
+  const meta = [info.version, info.vendor, info.renderer].filter(Boolean).join(' · ');
+  const canCompat = rendererMode !== '2d';
   openModal(`<h3>${esc(t('gl.title'))}</h3>
-    <p class="mnote">${esc(t('gl.body'))}</p>
-    <p class="mnote pfail-detail">${esc(String(err?.message || err || ''))}</p>
-    <div class="fin-actions"><button class="tbtn primary" id="gl-close">${t('pfail.close')}</button></div>`);
+    <p class="mnote">${esc(glReason(err))}</p>
+    <p class="mnote pfail-detail">${esc(sh ? `${sh.stage} · ${t('gl.line')} ${line || '?'}` : String(err?.message || err || ''))}</p>
+    ${meta ? `<p class="mnote pfail-detail">${esc(meta)}</p>` : ''}
+    ${sh ? `<details class="gl-details"><summary>${esc(t('gl.log'))}</summary><pre class="gl-pre">${esc(sh.log)}</pre></details>
+      <details class="gl-details"><summary>${esc(t('gl.source'))}</summary><pre class="gl-pre">${esc(excerpt)}</pre></details>` : ''}
+    <div class="fin-actions">
+      <button class="tbtn" id="gl-copy">${esc(t('gl.copy'))}</button>
+      ${canCompat ? `<button class="tbtn primary" id="gl-compat">${esc(t('gl.useCompat'))}</button>` : ''}
+      <button class="tbtn" id="gl-retry">${esc(t('gl.retry'))}</button>
+      <button class="tbtn" id="gl-close">${t('pfail.close')}</button>
+    </div>`);
   $('#gl-close').onclick = closeModal;
+  $('#gl-copy').onclick = async () => {
+    const text = [
+      `kind: ${err?.kind || ''}`,
+      err?.message || '',
+      sh ? `stage: ${sh.stage}  line: ${sh.line}` : '',
+      sh ? `log:\n${sh.log}` : '',
+      sh ? `source:\n${sh.source}` : '',
+      meta ? `gpu: ${meta}` : '',
+      `ua: ${navigator.userAgent}`,
+    ].filter(Boolean).join('\n\n');
+    try { await navigator.clipboard.writeText(text); toast(t('gl.copied')); }
+    catch { toast(t('gl.copyFail')); }
+  };
+  $('#gl-retry').onclick = () => {
+    closeModal();
+    try { sessionStorage.removeItem(COMPAT_KEY); } catch { /* ignore */ }
+    replaceCanvas();
+    renderer = null;
+    rendererMode = '';
+    glFailure = null;
+    glNoticeShown = false;
+    try { getRenderer(); draw(); } catch (e) { console.error(e); }
+  };
+  const compat = $('#gl-compat');
+  if (compat) compat.onclick = () => {
+    try { sessionStorage.setItem(COMPAT_KEY, '1'); } catch { /* ignore */ }
+    closeModal();
+    renderer = null;
+    rendererMode = '';
+    rendererImage = null;
+    glNoticeShown = true;
+    try { draw(); } catch (e) { console.error(e); }
+  };
 }
 
 function showCull() {
@@ -6052,7 +6579,7 @@ async function exportPhoto() {
       w = Math.max(1, Math.round(w * s));
       h = Math.max(1, Math.round(h * s));
     }
-    const canvas = Renderer.renderTo(base, toGL(edit), w, h);
+    const canvas = renderToCompat(base, toGL(edit), w, h);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
     canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
     if (!blob) throw new Error('Encoding failed');
@@ -6402,8 +6929,8 @@ async function encodeBeforeAfterVideo(p, { seconds, aspect = 'orig', wipe = 'h',
   if (!codec) throw Object.assign(new Error(t(format === 'mp4' ? 'video.noMp4' : 'video.noCodec')), { code: 'NOCODEC' });
 
   const gl = toGL(edit);
-  const after = Renderer.renderTo(framed, gl, vw, vh);
-  const before = Renderer.renderTo(framed, gl, vw, vh, true);
+  const after = renderToCompat(framed, gl, vw, vh);
+  const before = renderToCompat(framed, gl, vw, vh, true);
   const comp = document.createElement('canvas');
   comp.width = vw;
   comp.height = vh;
@@ -7097,6 +7624,18 @@ function bindEvents() {
     lib.sort = els.libSort.value;
     renderLibrary();
   });
+  for (const b of els.libDensity) {
+    b.addEventListener('click', () => {
+      libDensity = b.dataset.density;
+      saveDensity();
+      applyGridPrefs();
+    });
+  }
+  els.libDates?.addEventListener('change', () => {
+    libShowDates = !!els.libDates.checked;
+    saveDates();
+    renderLibrary();
+  });
   els.libNav.addEventListener('click', (e) => {
     const b = e.target.closest('[data-libview]');
     if (b) setLibCollection(b.dataset.libview);
@@ -7105,6 +7644,10 @@ function bindEvents() {
   els.libPairing.addEventListener('change', () => {
     pairingOn = !!els.libPairing.checked;
     savePairing();
+    if (!pairingOn && unpaired.size) {
+      unpaired.clear();
+      saveUnpaired();
+    }
     renderLibrary();
   });
   els.libIntro.addEventListener('click', (e) => {
@@ -7168,12 +7711,14 @@ function bindEvents() {
     }
     const loose = e.target.closest('.lib-loose');
     if (loose) {
+      lib.focus = `p:${loose.dataset.pid}`;
       if (e.ctrlKey || e.metaKey) selToggle(`p:${loose.dataset.pid}`);
       else openPhoto(loose.dataset.pid);
       return;
     }
     const photo = e.target.closest('.lib-photo');
     if (photo) {
+      lib.focus = `f:${photo.dataset.photo}`;
       if (e.ctrlKey || e.metaKey) { selToggle(`f:${photo.dataset.photo}`); return; }
       const entry = lib.files.find((f) => f.name === photo.dataset.photo);
       if (entry) openLibraryPhoto(entry);
@@ -7450,12 +7995,16 @@ function bindEvents() {
       if (e.key === 'Escape') closeModal();
       return;
     }
+    if (qlOpen()) { quickLookKey(e); return; }
     if (e.target instanceof Element && e.target.closest('input, textarea, select, .slider')) return;
     if (e.ctrlKey || e.metaKey) {
       const k = e.key.toLowerCase();
       if (k === 's' && photos.length) {
         e.preventDefault();
         openSave();
+      } else if (k === 'a' && state.view === 'library') {
+        e.preventDefault();
+        setSelection('all');
       } else if (k === 'z' && state.view === 'edit') {
         e.preventDefault();
         if (e.shiftKey) redoEdit();
@@ -7502,6 +8051,12 @@ function bindEvents() {
       } else {
         gridKey(e, list);
       }
+      return;
+    }
+    if (state.view === 'library') {
+      if (e.key === ' ') { e.preventDefault(); openQuickLook(); }
+      else if (e.key === 'Escape' && lib.sel.size) { lib.sel.clear(); renderLibrary(); }
+      else if (e.key === 'Delete' && lib.sel.size) { e.preventDefault(); deleteSelected([...lib.sel]); }
       return;
     }
     if (state.view === 'edit') {
