@@ -1,14 +1,15 @@
-import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=46';
-import { createSlider } from './sliders.js?v=46';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=46';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=46';
+import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=49';
+import { createSlider } from './sliders.js?v=49';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=49';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=49';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=46';
-import { createWheel } from './wheels.js?v=46';
+} from './library.js?v=49';
+import { createWheel } from './wheels.js?v=49';
+import { CloudAccount } from './account.js?v=49';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -814,6 +815,7 @@ let cropDrag = null;
 let cropHistoryBefore = null;
 let renderQueued = false;
 let saveTimer = 0;
+let cloud = null;
 let libSearchTimer = 0;
 const imageCache = new Map();
 let syncing = false;
@@ -838,7 +840,10 @@ function saveStore() {
 
 function saveSoon() {
   clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(saveStore, 250);
+  saveTimer = window.setTimeout(() => {
+    saveStore();
+    cloud?.scheduleSync();
+  }, 250);
 }
 
 /* -------------------------------------------------------- workspace backdrop */
@@ -5091,6 +5096,7 @@ function savePresetLib() {
   } catch {
     /* private mode */
   }
+  cloud?.scheduleSync();
 }
 
 function savePresetUI() {
@@ -5102,6 +5108,123 @@ function savePresetUI() {
 }
 
 const presetById = (id) => presetLib.presets.find((p) => p.id === id);
+
+/* ------------------------------------------- optional cloud account (v49)
+   Supabase auth + PostgREST + private storage, consent-gated. Local data is
+   the source of truth; the cloud only mirrors small metadata that the user
+   explicitly chooses to sync. */
+function cloudPrefsSnapshot() {
+  return {
+    theme: currentTheme(),
+    name: wsNameStored(),
+    lang: getLang(),
+    bg: workspace.bg,
+    custom: workspace.custom,
+    wsChosen,
+  };
+}
+
+function applyCloudPrefs(v) {
+  if (!v || typeof v !== 'object') return;
+  if (THEMES.includes(v.theme)) applyTheme(v.theme);
+  if (typeof v.name === 'string') setWsName(v.name, { persist: true });
+  if ((v.lang === 'fr' || v.lang === 'en') && v.lang !== getLang()) {
+    setLang(v.lang);
+    refreshLanguage();
+  }
+  if (v.wsChosen === true && /^#[0-9a-f]{6}$/i.test(v.bg || '')) {
+    wsChosen = true;
+    workspace.bg = v.bg;
+    if (/^#[0-9a-f]{6}$/i.test(v.custom || '')) workspace.custom = v.custom;
+    try { localStorage.setItem(WS_KEY, JSON.stringify(workspace)); } catch { /* private mode */ }
+    applyWorkspaceBg();
+  }
+}
+
+function mergeCloudEdits(v) {
+  if (!v || typeof v !== 'object') return;
+  let added = 0;
+  for (const [id, adj] of Object.entries(v)) {
+    if (!adj || typeof adj !== 'object' || id in edits) continue;
+    edits[id] = adj;
+    added += 1;
+  }
+  if (added) saveStore();
+  if (added && state.view === 'library') renderLibrary();
+}
+
+function cloudPresetsSnapshot() {
+  return {
+    categories: presetLib.categories.map((c) => ({ id: c.id, name: c.name, parent: c.parent || null })),
+    presets: presetLib.presets.filter((p) => p.source !== 'builtin').map((p) => ({
+      id: p.id, name: p.name, adj: p.adj, groups: p.groups, source: p.source,
+      category: p.category, favorite: p.favorite, created: p.created,
+    })),
+    recent: presetLib.recent.slice(0, 40),
+  };
+}
+
+function mergeCloudPresets(v) {
+  if (!v || typeof v !== 'object') return;
+  let changed = false;
+  for (const c of Array.isArray(v.categories) ? v.categories : []) {
+    if (!c?.id || !c?.name || presetLib.categories.some((x) => x.id === String(c.id))) continue;
+    presetLib.categories.push({ id: String(c.id), name: String(c.name), parent: c.parent || null });
+    changed = true;
+  }
+  for (const p of Array.isArray(v.presets) ? v.presets : []) {
+    if (!p?.id || !p?.name || !p?.adj || presetLib.presets.some((x) => x.id === String(p.id))) continue;
+    presetLib.presets.push({
+      id: String(p.id), name: String(p.name), adj: p.adj,
+      groups: Array.isArray(p.groups) ? p.groups : null,
+      source: ['xmp', 'user'].includes(p.source) ? p.source : 'user',
+      category: p.category || null, favorite: !!p.favorite, created: Number(p.created) || Date.now(),
+    });
+    changed = true;
+  }
+  for (const id of Array.isArray(v.recent) ? v.recent : []) {
+    if (!presetLib.presets.some((p) => p.id === id) || presetLib.recent.includes(id)) continue;
+    presetLib.recent.unshift(id);
+    changed = true;
+  }
+  presetLib.recent = presetLib.recent.slice(0, 40);
+  if (changed) {
+    savePresetLib();
+    if (state.view === 'presets') renderPresetsView();
+  }
+}
+
+async function cloudThumbs() {
+  const out = [];
+  for (const p of photos) {
+    if (out.length >= 40) break;
+    if (!p.local || !p.thumb) continue;
+    try {
+      const res = await fetch(p.thumb);
+      if (!res.ok) continue;
+      const blob = await res.blob();
+      if (blob.type === 'image/jpeg' && blob.size) out.push({ id: p.id, blob });
+    } catch { /* skip unreadable thumbnails */ }
+  }
+  return out;
+}
+
+cloud = new CloudAccount({
+  read: (key) => (key === 'prefs' ? cloudPrefsSnapshot()
+    : key === 'edits' ? edits
+      : key === 'presets' ? cloudPresetsSnapshot() : null),
+  apply: (key, value) => {
+    if (key === 'prefs') applyCloudPrefs(value);
+    else if (key === 'edits') mergeCloudEdits(value);
+    else if (key === 'presets') mergeCloudPresets(value);
+  },
+  thumbs: cloudThumbs,
+  onSync: (r) => {
+    if (state.view === 'settings' && settingsSection === 'account') renderSettingsPane();
+    if (r?.pulled?.length) toast(t('account.pulled'));
+  },
+});
+try { window.__joyCloud = cloud; } catch { /* expose for diagnostics */ }
 
 function adjFromGroups(edit, groups) {
   const adj = {};
@@ -8448,6 +8571,7 @@ function applyTheme(name, { persist = true } = {}) {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
   if (persist) { try { localStorage.setItem(THEME_KEY, JSON.stringify(theme)); } catch { /* private mode */ } }
+  if (persist) cloud?.scheduleSync();
   if (!wsChosen) {
     workspace.bg = THEME_STAGE[theme];
     applyWorkspaceBg();
@@ -8476,6 +8600,7 @@ function setWsName(name, { persist = false } = {}) {
   const clean = String(name || '').trim().slice(0, 40);
   if (persist) {
     try { clean ? localStorage.setItem(WSNAME_KEY, clean) : localStorage.removeItem(WSNAME_KEY); } catch { /* ignore */ }
+    cloud?.scheduleSync();
   }
   if (els.wsName) els.wsName.textContent = clean || t('side.defaultName');
   if (state.view === 'home') renderHome();
@@ -8980,13 +9105,7 @@ function renderSettingsPane() {
         <div class="set-actions"><button class="tbtn" id="set-cache">${esc(t('settings.cacheClear'))}</button></div>
       </div>
       ${back}`,
-    account: `
-      <div class="set-group">
-        <h4>${esc(t('settings.account'))}</h4>
-        <p class="set-lead">${esc(t('settings.accountLead'))}</p>
-        <div class="set-note">${QA_ICONS.lock}<span>${esc(t('settings.localNote'))}</span></div>
-      </div>
-      ${back}`,
+    account: accountPaneHTML(),
   };
   els.setPane.innerHTML = pane[sec] || pane.appearance;
   bindSettingsPane();
@@ -9026,6 +9145,260 @@ function bindSettingsPane() {
   });
   scoped('set-open-keys')?.addEventListener('click', openHelp);
   scoped('set-cache')?.addEventListener('click', openCacheDialog);
+  bindAccount(pane);
+}
+
+/* ------------------------------------------------------ account & security */
+const acctState = { mode: 'in', notice: '', kind: '' };
+
+function acctErrorText(err) {
+  switch (err?.code) {
+    case 'url': return t('account.errUrl');
+    case 'key': return t('account.errKey');
+    case 'service': return t('account.errService');
+    case 'unreachable':
+    case 'network': return t('account.errNetwork');
+    case 'credentials': return t('account.errCredentials');
+    case 'exists': return t('account.errExists');
+    case 'unconfirmed': return t('account.errUnconfirmed');
+    case 'weak': return t('account.errWeak');
+    case 'rate': return t('account.errRate');
+    case 'consent': return t('account.errConsent');
+    case 'signed-out': return t('account.errSignedOut');
+    case 'auth': return t('account.errGeneric', { msg: err.message });
+    default: return t('account.errGeneric', { msg: err?.message || '' });
+  }
+}
+
+function accountPaneHTML() {
+  const back = `<div class="set-actions set-foot"><button class="tbtn primary" id="set-done" data-set-back>${esc(t('settings.back'))}</button></div>`;
+  const head = `<h4>${esc(t('settings.account'))}</h4>`;
+  const status = `<p class="acct-status${acctState.kind ? ` ${acctState.kind}` : ''}" id="acct-status" role="status">${esc(acctState.notice)}</p>`;
+  if (!cloud?.configured) {
+    return `<div class="set-group acct">
+      ${head}
+      <p class="set-lead">${esc(t('account.setupLead'))}</p>
+      <div class="set-note">${QA_ICONS.lock}<span>${esc(t('account.offline'))}</span></div>
+      <div class="acct-form">
+        <label class="acct-field"><span>${esc(t('account.url'))}</span><input id="acct-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-project.supabase.co"></label>
+        <label class="acct-field"><span>${esc(t('account.key'))}</span><input id="acct-key" type="text" autocomplete="off" spellcheck="false" placeholder="eyJhbGciOi…"></label>
+        <div class="acct-actions"><button class="tbtn primary" id="acct-connect">${esc(t('account.connect'))}</button></div>
+      </div>
+      ${status}
+      <p class="acct-hint">${esc(t('account.keyHint'))}</p>
+    </div>
+    ${back}`;
+  }
+  if (!cloud.signedIn) {
+    const mode = acctState.mode;
+    const tabs = `<div class="acct-tabs" role="tablist">
+      <button type="button" role="tab" data-acct-tab="in" class="${mode === 'in' ? 'on' : ''}" aria-selected="${mode === 'in'}">${esc(t('account.signIn'))}</button>
+      <button type="button" role="tab" data-acct-tab="up" class="${mode === 'up' ? 'on' : ''}" aria-selected="${mode === 'up'}">${esc(t('account.signUp'))}</button>
+    </div>`;
+    if (mode === 'reset') {
+      return `<div class="set-group acct">
+        ${head}
+        <p class="set-lead">${esc(t('account.resetLead', { host: cloud.host }))}</p>
+        <div class="acct-form">
+          <label class="acct-field"><span>${esc(t('account.email'))}</span><input id="acct-email" type="email" inputmode="email" autocomplete="username" spellcheck="false" placeholder="you@example.com"></label>
+          <div class="acct-actions">
+            <button class="tbtn primary" id="acct-reset-send">${esc(t('account.sendReset'))}</button>
+            <button class="tbtn" type="button" data-acct-tab="in">${esc(t('account.signIn'))}</button>
+          </div>
+        </div>
+        ${status}
+        <button class="tbtn acct-remove" id="acct-remove">${esc(t('account.remove'))}</button>
+      </div>
+      ${back}`;
+    }
+    return `<div class="set-group acct">
+      ${head}
+      <p class="set-lead">${esc(t('account.authLead', { host: cloud.host }))}</p>
+      ${tabs}
+      <div class="acct-form">
+        <label class="acct-field"><span>${esc(t('account.email'))}</span><input id="acct-email" type="email" inputmode="email" autocomplete="username" spellcheck="false" placeholder="you@example.com"></label>
+        <label class="acct-field"><span>${esc(t('account.password'))}</span><input id="acct-pw" type="password" autocomplete="${mode === 'up' ? 'new-password' : 'current-password'}"></label>
+        <div class="acct-actions">
+          <button class="tbtn primary" id="acct-submit">${esc(mode === 'up' ? t('account.createBtn') : t('account.signInBtn'))}</button>
+          <button class="tbtn" type="button" id="acct-forgot">${esc(t('account.forgot'))}</button>
+        </div>
+      </div>
+      ${status}
+      <p class="acct-hint">${esc(t('account.authHint'))}</p>
+      <button class="tbtn acct-remove" id="acct-remove">${esc(t('account.remove'))}</button>
+    </div>
+    ${back}`;
+  }
+  const user = cloud.session.user;
+  const when = cloud.meta.syncedAt ? relTime(cloud.meta.syncedAt) : '';
+  return `<div class="set-group acct">
+    ${head}
+    <p class="set-lead">${esc(t('account.signedAs', { email: user.email || cloud.uid.slice(0, 8) }))}${user.confirmed ? '' : ` · ${esc(t('account.unverified'))}`}</p>
+    <div class="set-row">
+      <span class="set-lbl"><b>${esc(t('account.syncTitle'))}</b><span>${esc(t('account.syncHint'))}</span></span>
+      <label class="pair-toggle"><input type="checkbox" id="acct-sync" ${cloud.consent.sync ? 'checked' : ''}></label>
+    </div>
+    <div class="set-row">
+      <span class="set-lbl"><b>${esc(t('account.previewsTitle'))}</b><span>${esc(t('account.previewsHint'))}</span></span>
+      <label class="pair-toggle"><input type="checkbox" id="acct-previews" ${cloud.consent.previews ? 'checked' : ''} ${cloud.consent.sync ? '' : 'disabled'}></label>
+    </div>
+    <div class="set-actions">
+      <button class="tbtn primary" id="acct-sync-now" ${cloud.consent.sync ? '' : 'disabled'}>${esc(t('account.syncNow'))}</button>
+      <span class="acct-last" id="acct-last">${esc(when ? t('account.lastSync', { when }) : t('account.neverSynced'))}</span>
+    </div>
+    ${status}
+    <div class="set-note">${QA_ICONS.lock}<span>${esc(t('account.neverRaw'))} ${esc(t('account.localKept'))}</span></div>
+    <div class="acct-actions">
+      <button class="tbtn" id="acct-signout">${esc(t('account.signOut'))}</button>
+      <button class="tbtn" id="acct-remove">${esc(t('account.remove'))}</button>
+    </div>
+  </div>
+  ${back}`;
+}
+
+function bindAccount(pane) {
+  if (!pane.querySelector('.acct')) return;
+  const scoped = (id) => pane.querySelector(`#${id}`);
+  const showStatus = (text, kind) => {
+    const el = scoped('acct-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = `acct-status${kind ? ` ${kind}` : ''}`;
+  };
+  const setBusy = (btn, busy, label) => {
+    if (!btn) return;
+    btn.disabled = busy;
+    if (label) btn.textContent = label;
+  };
+  const settle = (key, kind) => {
+    acctState.notice = key ? t(key) : '';
+    acctState.kind = kind || '';
+    renderSettingsPane();
+  };
+
+  scoped('acct-connect')?.addEventListener('click', async () => {
+    const url = scoped('acct-url').value;
+    const key = scoped('acct-key').value;
+    const btn = scoped('acct-connect');
+    const saved = cloud.saveConfig(url, key);
+    if (saved.error) { showStatus(acctErrorText({ code: saved.error }), 'err'); return; }
+    setBusy(btn, true, t('account.testing'));
+    try {
+      await cloud.test();
+      settle('account.connectedStatus', 'ok');
+    } catch (err) {
+      cloud.removeConfig();
+      setBusy(btn, false, t('account.connect'));
+      showStatus(acctErrorText(err), 'err');
+    }
+  });
+
+  for (const b of pane.querySelectorAll('[data-acct-tab]')) {
+    b.addEventListener('click', () => {
+      acctState.mode = b.dataset.acctTab === 'up' ? 'up' : 'in';
+      acctState.notice = '';
+      acctState.kind = '';
+      renderSettingsPane();
+    });
+  }
+
+  const submitAuth = async () => {
+    const email = (scoped('acct-email')?.value || '').trim();
+    const pw = scoped('acct-pw')?.value || '';
+    if (!email || !pw) { showStatus(t('account.errFields'), 'err'); return; }
+    const btn = scoped('acct-submit');
+    const label = btn.textContent;
+    setBusy(btn, true, t('account.working'));
+    try {
+      if (acctState.mode === 'up') {
+        const r = await cloud.signUp(email, pw);
+        acctState.mode = 'in';
+        acctState.notice = r.needsConfirm ? t('account.checkEmail', { email }) : '';
+        acctState.kind = r.needsConfirm ? 'ok' : '';
+        renderSettingsPane();
+      } else {
+        await cloud.signIn(email, pw);
+        acctState.notice = '';
+        acctState.kind = '';
+        renderSettingsPane();
+      }
+    } catch (err) {
+      setBusy(btn, false, label);
+      showStatus(acctErrorText(err), 'err');
+    }
+  };
+  scoped('acct-submit')?.addEventListener('click', submitAuth);
+  scoped('acct-pw')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAuth(); });
+
+  scoped('acct-forgot')?.addEventListener('click', () => {
+    acctState.mode = 'reset';
+    acctState.notice = '';
+    acctState.kind = '';
+    renderSettingsPane();
+  });
+
+  scoped('acct-reset-send')?.addEventListener('click', async () => {
+    const email = (scoped('acct-email')?.value || '').trim();
+    if (!email) { showStatus(t('account.errFields'), 'err'); return; }
+    const btn = scoped('acct-reset-send');
+    setBusy(btn, true, t('account.working'));
+    try {
+      await cloud.recover(email);
+      settle('account.resetSent', 'ok');
+    } catch (err) {
+      setBusy(btn, false, t('account.sendReset'));
+      showStatus(acctErrorText(err), 'err');
+    }
+  });
+
+  scoped('acct-sync')?.addEventListener('change', (e) => {
+    const sync = !!e.target.checked;
+    cloud.setConsent({ sync, previews: sync ? cloud.consent.previews : false });
+    acctState.notice = '';
+    acctState.kind = '';
+    renderSettingsPane();
+  });
+
+  scoped('acct-previews')?.addEventListener('change', (e) => {
+    cloud.setConsent({ previews: !!e.target.checked });
+    acctState.notice = '';
+    acctState.kind = '';
+    renderSettingsPane();
+  });
+
+  scoped('acct-sync-now')?.addEventListener('click', async () => {
+    const btn = scoped('acct-sync-now');
+    setBusy(btn, true, t('account.syncing'));
+    try {
+      const r = await cloud.syncNow();
+      acctState.notice = (r.pulled.length || r.pushed.length || r.previews)
+        ? t('account.syncDone', { pulled: r.pulled.length, pushed: r.pushed.length, previews: r.previews })
+        : t('account.upToDate');
+      acctState.kind = 'ok';
+    } catch (err) {
+      acctState.notice = acctErrorText(err);
+      acctState.kind = 'err';
+    }
+    renderSettingsPane();
+  });
+
+  scoped('acct-signout')?.addEventListener('click', async () => {
+    await cloud.signOut();
+    acctState.mode = 'in';
+    acctState.notice = '';
+    acctState.kind = '';
+    renderSettingsPane();
+  });
+
+  for (const b of pane.querySelectorAll('#acct-remove')) {
+    b.addEventListener('click', () => {
+      cloud.removeConfig();
+      acctState.mode = 'in';
+      acctState.notice = '';
+      acctState.kind = '';
+      renderSettingsPane();
+    });
+  }
 }
 
 /* ----------------------------------------------------------- onboarding */
@@ -9161,6 +9534,10 @@ async function init() {
   setupImportInputs();
   bindEvents();
   updateStatus();
+  if (cloud.captureRedirect()) { /* email-confirmation link adopted */ }
+  cloud.restore().then((ok) => {
+    if (ok && state.view === 'settings' && settingsSection === 'account') renderSettingsPane();
+  }).catch(() => { /* stay signed out */ });
   route();
   const skipIntro = new URLSearchParams(location.search).has('skipintro');
   if (!skipIntro && !onboardDone()) openOnboarding('welcome');
