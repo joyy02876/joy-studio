@@ -334,6 +334,7 @@ function metaFor(file, id, opts, extra = {}) {
     mpx: width && height ? Math.round((width * height) / 10000) / 100 : 0,
     taken: new Date(time).toISOString(),
     time,
+    added: Date.now(),
     local: true,
     raw: extra.raw ?? RAW_EXT.has(extOf(file.name)),
     camera: '',

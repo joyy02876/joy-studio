@@ -1,14 +1,14 @@
-import { Renderer } from './gl.js?v=39';
-import { createSlider } from './sliders.js?v=39';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=39';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=39';
+import { Renderer } from './gl.js?v=40';
+import { createSlider } from './sliders.js?v=40';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=40';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=40';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=39';
-import { createWheel } from './wheels.js?v=39';
+} from './library.js?v=40';
+import { createWheel } from './wheels.js?v=40';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -318,6 +318,11 @@ const els = {
   filmstrip: $('#filmstrip'),
   before: $('#btn-before'),
   reset: $('#btn-reset'),
+  copyBtn: $('#btn-copy'),
+  pasteBtn: $('#btn-paste'),
+  versionsBtn: $('#btn-versions'),
+  libNav: $('#lib-nav'),
+  libPairing: $('#lib-pairing'),
   export: $('#btn-export'),
   exportVideo: $('#btn-export-video'),
   toast: $('#toast'),
@@ -370,6 +375,8 @@ const state = {
   guide: 'thirds',
   cropAspect: 0,
   preview: null,
+  devSel: new Set(),
+  compareRef: null,
 };
 
 const cull = {
@@ -412,6 +419,300 @@ const libHidden = readStore(LIBHIDDEN_KEY, {});
 const LIBNames_KEY = 'joy.libnames.v1';
 const libNames = readStore(LIBNames_KEY, {});
 
+/* ---------------------------------------------- trash, versions, history */
+const TRASH_KEY = 'joy.trash.v1';
+const trash = readStore(TRASH_KEY, {});
+const VCOPY_KEY = 'joy.vcopies.v1';
+const vcopies = readStore(VCOPY_KEY, {});
+const HIST_KEY = 'joy.hist.v1';
+const editHist = readStore(HIST_KEY, {});
+const PAIRING_KEY = 'joy.pairing.v1';
+let pairingOn = readStore(PAIRING_KEY, true) !== false;
+const NAV_KEY = 'joy.libnav.v1';
+const NAV_VIEWS = ['all', 'recent', 'trash', 'folders', 'edited'];
+let libCollection = NAV_VIEWS.includes(readStore(NAV_KEY, 'all')) ? readStore(NAV_KEY, 'all') : 'all';
+
+const saveTrash = () => { try { localStorage.setItem(TRASH_KEY, JSON.stringify(trash)); } catch { /* private mode */ } };
+const saveVcopies = () => { try { localStorage.setItem(VCOPY_KEY, JSON.stringify(vcopies)); } catch { /* private mode */ } };
+const saveEditHist = () => { try { localStorage.setItem(HIST_KEY, JSON.stringify(editHist)); } catch { /* private mode */ } };
+const savePairing = () => { try { localStorage.setItem(PAIRING_KEY, JSON.stringify(pairingOn)); } catch { /* private mode */ } };
+const saveLibCollection = () => { try { localStorage.setItem(NAV_KEY, JSON.stringify(libCollection)); } catch { /* private mode */ } };
+
+function isTrashable(p) {
+  return !!(p && p.local && !p.virtualOf && !p.handle && !p.project);
+}
+
+function cloneEdit(e) {
+  return JSON.parse(JSON.stringify(normalizeEdit(e)));
+}
+
+/* Per-photo edit history: each entry is a full edit snapshot. Slider drags are
+   coalesced by scheduleHistory so one gesture becomes one undoable step. */
+function histFor(id) {
+  if (!editHist[id] || !Array.isArray(editHist[id].stack)) editHist[id] = { stack: [], idx: -1 };
+  return editHist[id];
+}
+
+function commitHistory(id, label, before = null) {
+  if (!id) return;
+  const h = histFor(id);
+  const cur = cloneEdit(ensureEdit(id));
+  if (h.idx < 0) {
+    h.stack.push({ edit: before ? cloneEdit(before) : newEdit(), label: 'hist.initial', t: Date.now() });
+    h.idx = 0;
+  }
+  if (sameEdit(h.stack[h.idx]?.edit, cur)) return;
+  h.stack = h.stack.slice(0, h.idx + 1);
+  h.stack.push({ edit: cur, label, t: Date.now() });
+  if (h.stack.length > 80) h.stack.splice(0, h.stack.length - 80);
+  h.idx = h.stack.length - 1;
+  saveEditHist();
+}
+
+let histTimer = 0;
+let histPending = null;
+function scheduleHistory(id, label, before = null) {
+  clearTimeout(histTimer);
+  histPending = { id, label, before };
+  histTimer = window.setTimeout(flushHistory, 650);
+}
+function flushHistory() {
+  clearTimeout(histTimer);
+  const p = histPending;
+  histPending = null;
+  if (p) commitHistory(p.id, p.label, p.before);
+}
+function applyHistEntry(id, entry) {
+  if (!entry) return;
+  edits[id] = cloneEdit(entry.edit);
+  saveStore();
+  if (state.current === id) {
+    state.preview = null;
+    syncPanel();
+    scheduleRender();
+    updateMeta(photoById(id));
+  }
+}
+function undoEdit(id = state.current) {
+  flushHistory();
+  if (!id) return false;
+  const h = editHist[id];
+  if (!h || h.idx <= 0) { toast(t('hist.none')); return false; }
+  h.idx -= 1;
+  applyHistEntry(id, h.stack[h.idx]);
+  saveEditHist();
+  toast(t('hist.undone'), 1200);
+  return true;
+}
+function redoEdit(id = state.current) {
+  flushHistory();
+  if (!id) return false;
+  const h = editHist[id];
+  if (!h || h.idx >= h.stack.length - 1) { toast(t('hist.noRedo')); return false; }
+  h.idx += 1;
+  applyHistEntry(id, h.stack[h.idx]);
+  saveEditHist();
+  toast(t('hist.redone'), 1200);
+  return true;
+}
+
+/* Photo memory helpers (never touch disk) */
+function photoUrls(p) {
+  return [p?.preview, p?.thumb, p?.large, p?.originalUrl].filter((u) => typeof u === 'string' && u.startsWith('blob:'));
+}
+function removePhotosFromMemory(ids, { revoke = true } = {}) {
+  const gone = new Set(ids);
+  const urls = new Set();
+  for (const id of gone) {
+    const p = photoById(id);
+    if (p && revoke) for (const u of photoUrls(p)) urls.add(u);
+    lib.sel.delete(`p:${id}`);
+  }
+  photos = photos.filter((x) => !gone.has(x.id));
+  cull.pin = cull.pin.filter((x) => !gone.has(x));
+  if (state.current && gone.has(state.current)) {
+    state.current = null;
+    currentImage = null;
+  }
+  if (state.selected && gone.has(state.selected)) state.selected = null;
+  for (const u of urls) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+}
+function trashPhoto(id) {
+  const p = photoById(id);
+  if (!isTrashable(p)) return false;
+  trash[id] = { at: Date.now() };
+  saveTrash();
+  const ids = [id, ...photos.filter((x) => x.virtualOf === id).map((x) => x.id)];
+  removePhotosFromMemory(ids);
+  return true;
+}
+
+/* Virtual copies share the original's preview/original blobs and storage
+   record; only editing instructions and history are duplicated. */
+function materializeVC(base, vc) {
+  return {
+    ...base,
+    id: `${base.id}_vc_${vc.id}`,
+    title: `${base.title} · ${vc.name}`,
+    virtualOf: base.id,
+    vcId: vc.id,
+    vcName: vc.name,
+  };
+}
+function versionsOf(id) {
+  const p = photoById(id);
+  const baseId = p?.virtualOf || id;
+  return vcopies[baseId] || [];
+}
+function uniqueVCName(base, wanted = '') {
+  const used = new Set((vcopies[base.id] || []).map((v) => v.name));
+  let name = String(wanted || '').trim();
+  if (!name) {
+    let n = 1;
+    while (used.has(`${t('vc.defaultName')} ${n}`)) n += 1;
+    return `${t('vc.defaultName')} ${n}`;
+  }
+  if (!used.has(name)) return name;
+  let n = 2;
+  while (used.has(`${name} ${n}`)) n += 1;
+  return `${name} ${n}`;
+}
+function makeVirtualCopy(fromId = state.current, { name = '', open = true } = {}) {
+  const src = photoById(fromId);
+  if (!src) return null;
+  const baseId = src.virtualOf || src.id;
+  const base = photoById(baseId);
+  if (!base) return null;
+  const vc = { id: uid('v'), name: uniqueVCName(base, name), created: Date.now() };
+  (vcopies[baseId] ||= []).push(vc);
+  saveVcopies();
+  const clone = materializeVC(base, vc);
+  const at = photos.findIndex((p) => p.id === src.id);
+  photos.splice(at >= 0 ? at + 1 : photos.length, 0, clone);
+  edits[clone.id] = cloneEdit(ensureEdit(src.id));
+  editHist[clone.id] = { stack: [{ edit: cloneEdit(edits[clone.id]), label: 'hist.initial', t: Date.now() }], idx: 0 };
+  saveStore();
+  saveEditHist();
+  resort();
+  buildFilmstrip();
+  updateStatus();
+  toast(t('vc.created', { name: vc.name }), 2200);
+  if (open) openPhoto(clone.id);
+  return clone;
+}
+function syncVirtualCopies() {
+  photos = photos.filter((p) => !p.virtualOf);
+  for (const base of [...photos]) {
+    const list = vcopies[base.id] || [];
+    const clones = list.map((vc) => materializeVC(base, vc));
+    if (!clones.length) continue;
+    const at = photos.indexOf(base);
+    photos.splice(at + 1, 0, ...clones);
+  }
+  buildFilmstrip();
+}
+function renameVirtualCopy(id, name) {
+  const p = photoById(id);
+  if (!p?.virtualOf) return;
+  const list = vcopies[p.virtualOf] || [];
+  const vc = list.find((v) => v.id === p.vcId);
+  if (!vc) return;
+  vc.name = uniqueVCName(photoById(p.virtualOf), name);
+  p.vcName = vc.name;
+  p.title = `${photoById(p.virtualOf)?.title || ''} · ${vc.name}`;
+  saveVcopies();
+  buildFilmstrip();
+  if (state.current === id) { updateMeta(p); document.title = `${t('title.edit')} — ${p.title}`; }
+}
+function deleteVirtualCopy(id) {
+  const p = photoById(id);
+  if (!p?.virtualOf) return;
+  const base = photoById(p.virtualOf);
+  const list = vcopies[p.virtualOf] || [];
+  const at = list.findIndex((v) => v.id === p.vcId);
+  if (at >= 0) list.splice(at, 1);
+  if (!list.length) delete vcopies[p.virtualOf];
+  saveVcopies();
+  delete edits[id];
+  delete editHist[id];
+  saveStore();
+  saveEditHist();
+  removePhotosFromMemory([id], { revoke: false });
+  resort();
+  buildFilmstrip();
+  updateStatus();
+  toast(t('vc.deleted'), 2000);
+  if (state.current === id || state.view === 'edit') {
+    if (base) openPhoto(base.id);
+    else location.hash = '#/library';
+  }
+}
+
+/* RAW+JPEG logical pairing (display grouping only; both files stay intact) */
+const RAW_FILE_RE = /\.(cr2|cr3|crw|nef|nrw|arw|srf|sr2|raf|rw2|orf|dng|pef|srw|3fr|iiq|mos)$/i;
+const JPG_FILE_RE = /\.(jpe?g|png|webp|heic|heif|tiff?)$/i;
+const pairIndex = new Map();
+function insideName(p) {
+  return p?.originalName || p?.file || p?.title || '';
+}
+function isRawPhoto(p) {
+  return !!p?.raw || RAW_FILE_RE.test(insideName(p));
+}
+function pairStem(p) {
+  return splitName(insideName(p)).stem.toLowerCase().replace(/[\s_-]+/g, '');
+}
+function groupPairs(list) {
+  if (!pairingOn) return list.map((p) => ({ lead: p, members: [p] }));
+  const buckets = new Map();
+  for (const p of list) {
+    const key = p.virtualOf ? `solo:${p.id}` : `pair:${p.handle ? p.srcName || '' : 'lib'}:${pairStem(p)}`;
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(p);
+  }
+  const out = [];
+  pairIndex.clear();
+  for (const [key, members] of buckets) {
+    const hasRaw = members.some(isRawPhoto);
+    const hasJpg = members.some((p) => JPG_FILE_RE.test(insideName(p)));
+    if (members.length > 1 && hasRaw && hasJpg) {
+      const usable = members.filter((p) => !p.failed);
+      const lead = usable.find(isRawPhoto) || usable[0] || members[0];
+      pairIndex.set(key, members.map((m) => m.id));
+      out.push({ lead, members, key });
+    } else {
+      for (const m of members) out.push({ lead: m, members: [m] });
+    }
+  }
+  return out;
+}
+
+/* Copy / paste settings groups actually supported by the engine */
+const COPY_GROUPS = [
+  { key: 'wb', label: 'cp.g.wb', keys: ['temp', 'tint'] },
+  { key: 'light', label: 'cp.g.light', keys: ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'] },
+  { key: 'curve', label: 'cp.g.curve' },
+  { key: 'hsl', label: 'cp.g.hsl' },
+  { key: 'color', label: 'cp.g.color', keys: ['vibrance', 'saturation', 'bw'] },
+  { key: 'grading', label: 'cp.g.grading' },
+  { key: 'effects', label: 'cp.g.effects', keys: ['vignette', 'grain'] },
+  { key: 'crop', label: 'cp.g.crop' },
+];
+let settingsClip = null;
+
+function copyAdj(edit, groups) {
+  const adj = {};
+  for (const key of groups) {
+    const g = COPY_GROUPS.find((x) => x.key === key);
+    if (!g) continue;
+    if (g.keys) for (const k of g.keys) adj[k] = k === 'bw' ? !!edit.bw : edit[k];
+    else if (key === 'curve') adj.curves = normCurves(edit.curves);
+    else if (key === 'hsl') adj.hsl = JSON.parse(JSON.stringify(edit.hsl));
+    else if (key === 'grading') adj.grading = JSON.parse(JSON.stringify(edit.grading));
+    else if (key === 'crop') adj.crop = { ...normCrop(edit.crop) };
+  }
+  return adj;
+}
+
 const lib = {
   folders: [],
   loaded: false,
@@ -445,6 +746,7 @@ let currentImage = null;
 let rendererImage = null;
 let croppedCache = { key: '', src: null };
 let cropDrag = null;
+let cropHistoryBefore = null;
 let renderQueued = false;
 let saveTimer = 0;
 let libSearchTimer = 0;
@@ -843,8 +1145,10 @@ function setAspect() {
   if (!state.current) return;
   state.cropAspect = aspectValue();
   if (state.cropAspect) {
+    const before = cloneEdit(ensureEdit(state.current));
     ensureEdit(state.current).crop = centeredAspect(state.cropAspect);
     saveSoon();
+    commitHistory(state.current, 'hist.crop', before);
   }
   layoutCrop();
 }
@@ -880,6 +1184,7 @@ function cropDown(e) {
   const handle = e.target.closest?.('.ch');
   if (!handle && !e.target.closest?.('#crop-box')) return;
   e.preventDefault();
+  cropHistoryBefore = cloneEdit(ensureEdit(state.current));
   cropDrag = {
     id: e.pointerId,
     mode: handle ? handle.dataset.h : 'move',
@@ -920,6 +1225,8 @@ function cropUp(e) {
   if (!cropDrag || e.pointerId !== cropDrag.id) return;
   cropDrag = null;
   saveSoon();
+  if (state.current && cropHistoryBefore) commitHistory(state.current, 'hist.crop', cropHistoryBefore);
+  cropHistoryBefore = null;
 }
 
 function scheduleRender() {
@@ -1238,25 +1545,28 @@ async function removeFromCull(id, opts = {}) {
   const p = photoById(id);
   if (!p) return;
   const name = p.title || p.file || '';
-  photos = photos.filter((x) => x.id !== id);
-  cull.rejects.delete(id);
-  delete cull.labels[id];
-  photos = photos.filter((x) => x.id !== id);
-  for (const st of cull.stages) st.delete(id);
-  cull.pin = cull.pin.filter((x) => x !== id);
-  if (edits[id]) {
-    delete edits[id];
-    saveStore();
+  // Imported browser copies move to Recently Deleted (recoverable). Folder
+  // files are only unlinked from JOY; their disk file is never touched here.
+  const recoverable = !!opts.recoverable && isTrashable(p);
+  if (recoverable) {
+    trash[id] = { at: Date.now() };
+    saveTrash();
   }
-  for (const u of [p.preview, p.thumb, p.originalUrl]) {
-    if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+  const ids = [id, ...photos.filter((x) => x.virtualOf === id).map((x) => x.id)];
+  if (!recoverable) {
+    cull.rejects.delete(id);
+    delete cull.labels[id];
+    for (const st of cull.stages) st.delete(id);
+  }
+  removePhotosFromMemory(ids);
+  if (!recoverable) {
+    for (const pid of ids) { delete edits[pid]; delete editHist[pid]; }
+    saveStore();
+    saveEditHist();
+    removeLocal(id);
+    if (p.virtualOf) deleteVirtualCopy(id);
   }
   if (state.selected === id) state.selected = null;
-  if (state.current === id) {
-    state.current = null;
-    currentImage = null;
-  }
-  removeLocal(id);
   persistCull();
   resort();
   renderStages();
@@ -1269,7 +1579,7 @@ async function removeFromCull(id, opts = {}) {
   }
   updateToolbar();
   updateEditTab();
-  if (!opts.quiet) toast(t('toast.cullRemoved', { name }));
+  if (!opts.quiet) toast(recoverable ? t('toast.movedTrash', { name }) : t('toast.cullRemoved', { name }));
 }
 
 function removeCurrentFromCull() {
@@ -1331,7 +1641,7 @@ function openCullDelete(ids, opts = {}) {
   const msg = $('#cd-msg');
   $('#cd-cancel').onclick = closeModal;
   $('#cd-remove').onclick = () => {
-    for (const p of list) removeFromCull(p.id, { quiet: true });
+    for (const p of list) removeFromCull(p.id, { quiet: true, recoverable: true });
     closeModal();
     toast(list.length === 1 ? t('del.doneOne') : t('del.done', { n: list.length }), 3200);
   };
@@ -2092,12 +2402,454 @@ function renderLibrary() {
   cancelFolderHover();
   lib.search = (els.libSearch.value || '').trim().toLowerCase();
   els.libSort.value = lib.sort;
-  renderCrumbs();
-  if (lib.stack.length) renderFolder();
+  els.libCrumbs.hidden = libCollection !== 'folders';
+  for (const b of els.libNav.querySelectorAll('[data-libview]')) {
+    b.classList.toggle('active', b.dataset.libview === libCollection);
+  }
+  if (libCollection !== 'trash') clearTrashPhotos();
+  if (libCollection !== 'folders') renderCollection();
+  else if (lib.stack.length) renderFolder();
   else renderRoot();
   renderSelBar();
   updateCacheLabel();
 }
+
+function setLibCollection(view) {
+  if (!NAV_VIEWS.includes(view)) return;
+  libCollection = view;
+  saveLibCollection();
+  lib.stack = [];
+  lib.sel.clear();
+  if (view !== 'trash') clearTrashPhotos();
+  showLibrary();
+}
+
+const addedOf = (p) => +p.added || +p.importedAt || +p.time || 0;
+const hasEdits = (p) => !!p && !sameEdit(ensureEdit(p.id), DEFAULTS);
+
+function collectionList() {
+  const q = lib.search;
+  let list = loosePhotos().filter((p) =>
+    !q || String(p.title || p.file || '').toLowerCase().includes(q) || String(p.originalName || '').toLowerCase().includes(q));
+  if (libCollection === 'recent') list = list.sort((a, b) => addedOf(b) - addedOf(a));
+  else if (libCollection === 'edited') list = list.filter(hasEdits).sort((a, b) => addedOf(b) - addedOf(a));
+  else if (lib.sort === 'date') list = list.sort((a, b) => addedOf(b) - addedOf(a));
+  else list = list.sort((a, b) => String(a.title || a.file).localeCompare(String(b.title || b.file), undefined, { numeric: true }));
+  return list;
+}
+
+function renderPhotoGrid(list) {
+  const groups = groupPairs(list);
+  els.libGrid.innerHTML = groups.map((g) => g.members.length > 1 ? pairCard(g) : loosePhotoCard(g.lead)).join('');
+}
+
+function emptyCollection(q, title, hint, action = '') {
+  els.libGrid.innerHTML = `<div class="lib-empty"><b>${esc(q ? t('lib.noMatch') : title)}</b><br>${esc(hint)}${action ? `<div class="empty-actions">${action}</div>` : ''}</div>`;
+}
+
+function renderCollection() {
+  if (libCollection === 'trash') { renderTrashView(); return; }
+  const list = collectionList();
+  const titles = { all: 'nav.all', recent: 'nav.recent', edited: 'nav.edited' };
+  els.libIntro.innerHTML = `<h2>${esc(t(titles[libCollection] || 'nav.all'))}</h2><span class="usage">${esc(tN('lib.photosN', list.length))}</span>`;
+  if (!list.length) {
+    if (lib.search) emptyCollection(true, '', t('lib.noMatch'));
+    else if (libCollection === 'edited') emptyCollection(false, t('nav.editedEmpty'), t('nav.editedEmptyHint'));
+    else emptyCollection(false, t('nav.allEmpty'), t('nav.allEmptyHint'),
+      `<button class="tbtn primary" data-empty-add="files">${esc(t('bar.addFiles'))}</button>
+       <button class="tbtn" data-empty-add="folder">${esc(t('bar.addFolder'))}</button>`);
+    return;
+  }
+  renderPhotoGrid(list);
+}
+
+/* Recently Deleted: imported copies stay in IndexedDB until an explicit
+   permanent delete, so restore is real (folder files are never claimed). */
+let trashPhotos = [];
+let trashToken = 0;
+let trashLoadKey = '';
+function clearTrashPhotos() {
+  if (!trashPhotos.length) return;
+  for (const p of trashPhotos) {
+    for (const u of photoUrls(p)) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+  }
+  trashPhotos = [];
+}
+async function loadTrashPhotos() {
+  const token = ++trashToken;
+  clearTrashPhotos();
+  const ids = Object.keys(trash).filter((id) => !photoById(id));
+  for (const id of ids) {
+    try {
+      const rec = await getLocal(id);
+      if (rec && token === trashToken) trashPhotos.push(hydrateLocal(rec));
+    } catch { /* missing record */ }
+  }
+}
+function trashCard(p) {
+  const at = +trash[p.id]?.at || 0;
+  const d = at ? new Date(at) : null;
+  const pad = (n) => String(n).padStart(2, '0');
+  const when = d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : '';
+  return `<article class="card lib-loose trash-card" data-trash-id="${esc(p.id)}" title="${esc(p.title || p.file)}">
+    <div class="shot">
+      ${p.thumb ? `<img src="${p.thumb}" alt="${esc(p.title)}" decoding="async">` : ''}
+      <span class="trash-when">${esc(when)}</span>
+    </div>
+    <div class="card-info">
+      <div class="card-name"><span>${esc(p.title || p.file)}</span></div>
+      <div class="card-meta">${esc(t('trash.kept'))}</div>
+    </div>
+    <div class="trash-actions">
+      <button class="tbtn" data-trash-restore="${esc(p.id)}">${esc(t('trash.restore'))}</button>
+      <button class="tbtn danger" data-trash-purge="${esc(p.id)}">${esc(t('trash.purge'))}</button>
+    </div>
+  </article>`;
+}
+function renderTrashView() {
+  const q = lib.search;
+  const ids = Object.keys(trash).filter((id) => !photoById(id));
+  const sig = ids.slice().sort().join('|');
+  if (sig !== trashLoadKey) {
+    trashLoadKey = sig;
+    loadTrashPhotos().then(() => {
+      if (state.view === 'library' && libCollection === 'trash') renderTrashView();
+    });
+  }
+  const list = trashPhotos
+    .filter((p) => !q || String(p.title || p.file || '').toLowerCase().includes(q))
+    .sort((a, b) => (+trash[b.id]?.at || 0) - (+trash[a.id]?.at || 0));
+  els.libIntro.innerHTML = `<h2>${esc(t('nav.trash'))}</h2>
+    <span class="usage">${esc(tN('lib.photosN', list.length))}</span>
+    ${list.length ? `<button class="tbtn danger" id="lib-trash-empty">${esc(t('trash.empty'))}</button>` : ''}`;
+  if (!list.length) {
+    emptyCollection(false, t('trash.emptyTitle'), t('trash.emptyHint'));
+    return;
+  }
+  els.libGrid.innerHTML = list.map(trashCard).join('');
+}
+
+async function restorePhoto(id) {
+  let rec = null;
+  try { rec = await getLocal(id); } catch { /* ignore */ }
+  delete trash[id];
+  saveTrash();
+  if (!rec) {
+    toast(t('trash.missing'), 3600);
+    showLibrary();
+    return;
+  }
+  try {
+    const p = hydrateLocal(rec);
+    if (!photoById(id)) photos.push(p);
+    for (const vc of vcopies[id] || []) {
+      const clone = materializeVC(p, vc);
+      if (!photoById(clone.id)) photos.push(clone);
+    }
+    resort();
+    buildFilmstrip();
+    updateStatus();
+    showLibrary();
+    toast(t('trash.restored'), 2200);
+  } catch (err) {
+    console.warn('Restore failed', err);
+    toast(t('trash.missing'), 3600);
+    showLibrary();
+  }
+}
+
+function purgePhotoData(id) {
+  delete trash[id];
+  saveTrash();
+  delete edits[id];
+  delete editHist[id];
+  delete cull.labels[id];
+  cull.rejects.delete(id);
+  for (const st of cull.stages) st.delete(id);
+  const vcs = vcopies[id] || [];
+  for (const vc of vcs) {
+    const cloneId = `${id}_vc_${vc.id}`;
+    delete edits[cloneId];
+    delete editHist[cloneId];
+  }
+  delete vcopies[id];
+  saveVcopies();
+  saveStore();
+  saveEditHist();
+  persistCull();
+  removePhotosFromMemory([id, ...vcs.map((vc) => `${id}_vc_${vc.id}`)]);
+}
+
+async function purgePhoto(id) {
+  try { await removeLocal(id); } catch (err) { console.warn('Permanent delete failed', err); }
+  purgePhotoData(id);
+  lib.sel.delete(`p:${id}`);
+  buildFilmstrip();
+  updateStatus();
+  renderLibSafe();
+}
+
+function renderLibSafe() {
+  if (state.view === 'library') showLibrary();
+}
+
+function openPurgeDialog(ids) {
+  const list = ids.filter((id) => trash[id]);
+  if (!list.length) return;
+  const titles = list.slice(0, 6).map((id) => photoById(id)?.title || photoById(id)?.file || id);
+  openModal(`<h3>${esc(t('trash.purgeTitle'))}</h3>
+    <p class="mnote">${esc(tN('trash.purgeNote', list.length))}</p>
+    <p class="mnote pfail-detail">${esc(titles.join(', '))}${list.length > 6 ? '…' : ''}</p>
+    <div class="fin-row"><input id="tp-confirm" class="fin-name" placeholder="${esc(t('trash.confirmPh'))}" autocomplete="off" spellcheck="false" aria-label="DELETE"></div>
+    <div class="fin-actions">
+      <button class="tbtn" id="tp-cancel">${esc(t('fin.cancel'))}</button>
+      <button class="tbtn danger" id="tp-go" disabled>${esc(t('trash.purgeGo'))}</button>
+    </div>`);
+  const input = $('#tp-confirm');
+  const go = $('#tp-go');
+  input.addEventListener('input', () => { go.disabled = input.value.trim().toUpperCase() !== 'DELETE'; });
+  input.focus();
+  $('#tp-cancel').onclick = closeModal;
+  go.onclick = async () => {
+    go.disabled = true;
+    for (const id of list) await purgePhoto(id);
+    closeModal();
+    toast(tN('trash.purged', list.length), 3200);
+  };
+}
+
+function openPairModal(key) {
+  const ids = pairIndex.get(key) || [];
+  const members = ids.map(photoById).filter(Boolean);
+  if (members.length < 2) return;
+  const rows = members.map((p) => {
+    const ext = splitName(insideName(p)).ext.replace('.', '').toUpperCase() || 'IMG';
+    return `<div class="vrow">
+      ${p.thumb ? `<img src="${p.thumb}" alt="">` : '<span class="vph"></span>'}
+      <div class="vmeta"><div class="vname">${esc(ext)}</div>
+        <div class="vsub">${esc(insideName(p))} · ${p.width}×${p.height}${p.failed ? ` · ${esc(t('pfail.cardHint'))}` : ''}</div></div>
+      <div class="vacts"><button class="tbtn" data-pair-open="${esc(p.id)}">${esc(p.failed ? t('pfail.retry') : t('vc.open'))}</button></div>
+    </div>`;
+  }).join('');
+  openModal(`<h3>${esc(t('pair.title'))}</h3>
+    <p class="mnote">${esc(t('pair.note'))}</p>
+    <div class="vlist">${rows}</div>
+    <div class="fin-actions"><button class="tbtn" id="pair-close">${esc(t('fin.close'))}</button></div>`);
+  $('#pair-close').onclick = closeModal;
+  for (const b of els.modalBox.querySelectorAll('[data-pair-open]')) {
+    b.addEventListener('click', () => {
+      const id = b.dataset.pairOpen;
+      closeModal();
+      const p = photoById(id);
+      if (p?.failed) retryPreview(id);
+      else openPhoto(id);
+    });
+  }
+}
+
+/* Settings copy / paste */
+function openCopyDialog() {
+  if (!state.current) return;
+  const p = photoById(state.current);
+  const groups = COPY_GROUPS.map((g) => `<label><input type="checkbox" value="${g.key}" checked><span>${esc(t(g.label))}</span></label>`).join('');
+  openModal(`<h3>${esc(t('cp.copyTitle'))}</h3>
+    <p class="mnote">${esc(t('cp.copyNote', { name: p.title }))}</p>
+    <div class="cp-groups" id="cp-groups">${groups}</div>
+    <p class="mnote">${esc(t('cp.unsupported'))}</p>
+    <div class="fin-actions">
+      <button class="tbtn" id="cp-cancel">${esc(t('fin.cancel'))}</button>
+      <button class="tbtn" id="cp-all">${esc(t('cp.copyAll'))}</button>
+      <button class="tbtn primary" id="cp-sel">${esc(t('cp.copySelected'))}</button>
+    </div>`);
+  const checkedGroups = () => [...els.modalBox.querySelectorAll('#cp-groups input:checked')].map((i) => i.value);
+  const doCopy = (list) => {
+    if (!list.length) { toast(t('cp.none')); return; }
+    settingsClip = { from: p.id, fromName: p.title, edit: cloneEdit(ensureEdit(p.id)), groups: list, at: Date.now() };
+    closeModal();
+    toast(t('cp.copied', { n: list.length }), 2400);
+  };
+  $('#cp-cancel').onclick = closeModal;
+  $('#cp-all').onclick = () => doCopy(COPY_GROUPS.map((g) => g.key));
+  $('#cp-sel').onclick = () => doCopy(checkedGroups());
+}
+
+function pasteTargets() {
+  const ids = [state.current, ...state.devSel].filter((id, i, arr) => id && arr.indexOf(id) === i && photoById(id));
+  return ids;
+}
+
+function openPasteDialog() {
+  if (!settingsClip) { toast(t('cp.empty')); return; }
+  const targets = pasteTargets();
+  if (!targets.length) return;
+  const groups = COPY_GROUPS.filter((g) => settingsClip.groups.includes(g.key))
+    .map((g) => `<label><input type="checkbox" value="${g.key}" checked><span>${esc(t(g.label))}</span></label>`).join('');
+  const rows = targets.map((id) => {
+    const p = photoById(id);
+    return `<label class="vrow" style="cursor:pointer">
+      <img src="${p.thumb}" alt="">
+      <div class="vmeta"><div class="vname">${esc(p.title)}</div><div class="vsub">${esc(id === state.current ? t('cp.currentPhoto') : t('cp.selectedPhoto'))}</div></div>
+      <input type="checkbox" checked value="${esc(id)}" data-paste-target>
+    </label>`;
+  }).join('');
+  openModal(`<h3>${esc(t('cp.pasteTitle'))}</h3>
+    <p class="mnote">${esc(t('cp.pasteFrom', { name: settingsClip.fromName }))}</p>
+    <div class="cp-groups" id="cp-paste-groups">${groups}</div>
+    <div class="vlist" id="cp-targets">${rows}</div>
+    <div class="fin-actions">
+      <button class="tbtn" id="cp-p-cancel">${esc(t('fin.cancel'))}</button>
+      <button class="tbtn primary" id="cp-p-go">${esc(t('cp.pasteGo'))}</button>
+    </div>`);
+  const refreshCount = () => {
+    const n = els.modalBox.querySelectorAll('[data-paste-target]:checked').length;
+    $('#cp-p-go').textContent = t('cp.pasteN', { n });
+    $('#cp-p-go').disabled = n === 0;
+  };
+  for (const box of els.modalBox.querySelectorAll('[data-paste-target]')) box.addEventListener('change', refreshCount);
+  refreshCount();
+  $('#cp-p-cancel').onclick = closeModal;
+  $('#cp-p-go').onclick = () => {
+    const groupsSel = [...els.modalBox.querySelectorAll('#cp-paste-groups input:checked')].map((i) => i.value);
+    if (!groupsSel.length) { toast(t('cp.none')); return; }
+    const ids = [...els.modalBox.querySelectorAll('[data-paste-target]:checked')].map((i) => i.value);
+    const adj = copyAdj(settingsClip.edit, groupsSel);
+    let n = 0;
+    for (const id of ids) {
+      const before = cloneEdit(ensureEdit(id));
+      applyPresetValues(ensureEdit(id), adj, 100);
+      commitHistory(id, 'cp.pasted', before);
+      n += 1;
+    }
+    saveStore();
+    closeModal();
+    if (state.current) { syncPanel(); scheduleRender(); updateMeta(photoById(state.current)); }
+    toast(tN('cp.pastedN', n), 2600);
+  };
+}
+
+/* Versions: original + virtual copies rendered through the same engine */
+let altRenderer = null;
+let altCanvas = null;
+function getAltRenderer() {
+  if (!altRenderer) {
+    altCanvas = document.createElement('canvas');
+    altRenderer = new Renderer(altCanvas);
+  }
+  return altRenderer;
+}
+async function versionThumb(baseId, editId) {
+  const base = photoById(baseId);
+  if (!base?.preview) return '';
+  const img = await loadImage(base.preview);
+  const edit = ensureEdit(editId);
+  const cr = normCrop(edit.crop);
+  const src = isFullCrop(cr) ? img : cropSource(img, cr);
+  const scale = Math.min(1, 420 / Math.max(1, src.width));
+  const w = Math.max(40, Math.round(src.width * scale));
+  const h = Math.max(40, Math.round(src.height * scale));
+  const r = getAltRenderer();
+  r.resize(w, h);
+  r.setImage(src);
+  r.setParams(toGL(edit));
+  r.setBypass(false);
+  r.render();
+  return altCanvas.toDataURL('image/jpeg', 0.82);
+}
+function openVersions() {
+  const cur = photoById(state.current);
+  if (!cur) return;
+  const baseId = cur.virtualOf || cur.id;
+  const base = photoById(baseId);
+  if (!base) return;
+  const list = vcopies[baseId] || [];
+  const rows = [{ id: baseId, name: t('vc.original'), at: 0, isBase: true }, ...list]
+    .map((v) => {
+      const p = photoById(v.isBase ? baseId : `${baseId}_vc_${v.id}`);
+      if (!p) return '';
+      const when = v.at ? new Date(v.at).toLocaleDateString() : '';
+      return `<div class="vrow${p.id === state.current ? ' cur' : ''}" data-vid="${esc(p.id)}">
+        <img data-vthumb="${esc(p.id)}" src="${esc(p.thumb)}" alt="">
+        <div class="vmeta"><div class="vname">${esc(v.name)}</div>
+          <div class="vsub">${esc(v.isBase ? t('vc.originalSub') : t('vc.meta', { date: when }))}</div></div>
+        <div class="vacts">
+          <button class="tbtn" data-vopen="${esc(p.id)}">${esc(t('vc.open'))}</button>
+          ${v.isBase ? '' : `<button class="tbtn" data-vren="${esc(p.id)}">${esc(t('vc.rename'))}</button>
+            <button class="tbtn danger" data-vdel="${esc(p.id)}">${esc(t('vc.delete'))}</button>`}
+        </div>
+      </div>`;
+    }).join('');
+  openModal(`<h3>${esc(t('vc.title'))}</h3>
+    <p class="mnote">${esc(t('vc.note'))}</p>
+    <div class="vcmp" id="vcmp"><span class="mnote">${esc(t('vc.rendering'))}</span></div>
+    <div class="vlist">${rows}</div>
+    <div class="fin-actions">
+      <button class="tbtn" id="vc-close">${esc(t('fin.close'))}</button>
+      <button class="tbtn primary" id="vc-new">${esc(t('vc.create'))}</button>
+    </div>`);
+  $('#vc-close').onclick = closeModal;
+  $('#vc-new').onclick = () => {
+    closeModal();
+    makeVirtualCopy(state.current);
+  };
+  for (const b of els.modalBox.querySelectorAll('[data-vopen]')) {
+    b.addEventListener('click', () => { closeModal(); openPhoto(b.dataset.vopen); });
+  }
+  for (const b of els.modalBox.querySelectorAll('[data-vren]')) {
+    b.addEventListener('click', () => openRenameVC(b.dataset.vren));
+  }
+  for (const b of els.modalBox.querySelectorAll('[data-vdel]')) {
+    b.addEventListener('click', () => {
+      openModal(`<h3>${esc(t('vc.deleteTitle'))}</h3>
+        <p class="mnote">${esc(t('vc.deleteNote'))}</p>
+        <div class="fin-actions">
+          <button class="tbtn" id="vd-no">${esc(t('fin.cancel'))}</button>
+          <button class="tbtn danger" id="vd-yes">${esc(t('vc.delete'))}</button>
+        </div>`);
+      $('#vd-no').onclick = openVersions;
+      $('#vd-yes').onclick = () => { closeModal(); deleteVirtualCopy(b.dataset.vdel); };
+    });
+  }
+  // Real renders of every version, through the existing Develop engine.
+  (async () => {
+    for (const v of [{ id: baseId }, ...list.map((x) => ({ id: `${baseId}_vc_${x.id}` })), null]) {
+      if (!v) return;
+      if (!document.getElementById('vcmp')) return;
+      try {
+        const url = await versionThumb(baseId, v.id);
+        const holder = document.getElementById('vcmp');
+        if (!holder || !url) continue;
+        holder.querySelector('.mnote')?.remove();
+        const fig = document.createElement('figure');
+        fig.className = 'vfig';
+        fig.innerHTML = `<img src="${url}" alt=""><figcaption>${esc(v.id === baseId ? t('vc.original') : (versionsOf(baseId).find((x) => `${baseId}_vc_${x.id}` === v.id)?.name || ''))}</figcaption>`;
+        holder.append(fig);
+        const rowThumb = els.modalBox.querySelector(`[data-vthumb="${v.id}"]`);
+        if (rowThumb) rowThumb.src = url;
+      } catch { /* render fallback: stored thumbnail stays */ }
+    }
+  })();
+}
+function openRenameVC(id) {
+  const p = photoById(id);
+  if (!p) return;
+  openModal(`<h3>${esc(t('vc.renameTitle'))}</h3>
+    <div class="fin-row"><input id="vrn-name" class="fin-name" value="${esc(p.vcName || '')}" spellcheck="false"></div>
+    <div class="fin-actions">
+      <button class="tbtn" id="vrn-cancel">${esc(t('fin.cancel'))}</button>
+      <button class="tbtn primary" id="vrn-save">${esc(t('vc.save'))}</button>
+    </div>`);
+  const input = $('#vrn-name');
+  input.focus();
+  input.select();
+  $('#vrn-cancel').onclick = openVersions;
+  $('#vrn-save').onclick = () => {
+    const name = input.value.trim();
+    if (!name) return;
+    renameVirtualCopy(id, name);
+    openVersions();
+  };
+}
+
 
 function renderCrumbs() {
   const parts = [];
@@ -2150,6 +2902,18 @@ function libSelKeys() {
 function visibleSelKeys() {
   if (lib.stack.length) return libSelKeys();
   return loosePhotos().filter((p) => !lib.search || String(p.title || p.file).toLowerCase().includes(lib.search)).map((p) => `p:${p.id}`);
+}
+
+function toggleLibSel(key) {
+  if (!String(key).startsWith('g:')) { selToggle(key); return; }
+  const ids = pairIndex.get(key.slice(2)) || [];
+  if (!ids.length) return;
+  const on = !ids.every((id) => lib.sel.has(`p:${id}`));
+  for (const id of ids) {
+    if (on) lib.sel.add(`p:${id}`);
+    else lib.sel.delete(`p:${id}`);
+  }
+  renderLibrary();
 }
 
 function selToggle(key) {
@@ -2225,8 +2989,9 @@ function renderRoot() {
   els.libIntro.innerHTML = `<h2>${esc(t('tab.library'))}</h2><span class="usage">${esc(tN('lib.folders', list.length))} · ${esc(tN('lib.photosN', lps.length))}</span>`;
   const parts = [];
   if (lps.length) {
+    const groups = groupPairs(lps);
     parts.push(`<div class="lib-sec"><h3>${esc(t('lib.individualSection'))} <span>${lps.length}</span></h3><span class="lib-sec-hint">${esc(t('lib.individualHint'))}</span></div>`);
-    for (const p of lps) parts.push(loosePhotoCard(p));
+    for (const g of groups) parts.push(g.members.length > 1 ? pairCard(g) : loosePhotoCard(g.lead));
   }
   if (list.length) {
     parts.push(`<div class="lib-sec"><h3>${esc(t('lib.foldersSection'))} <span>${list.length}</span></h3></div>`);
@@ -2295,12 +3060,33 @@ function loosePhotoCard(p) {
   return `<article class="card lib-loose${on ? ' sel' : ''}" data-pid="${esc(p.id)}" title="${esc(label)}" draggable="true">
     <div class="shot">
       ${p.thumb ? `<img src="${p.thumb}" alt="${esc(p.title)}" decoding="async">` : ''}
+      ${p.virtualOf ? '<span class="vc-badge">VC</span>' : ''}
       <button class="check-badge selbox${on ? ' on' : ''}" data-sel="${esc(key)}" aria-label="${esc(t('lib.select'))}" aria-pressed="${on}">✓</button>
       <button class="pmenu" data-pmenu="${esc(key)}" aria-label="${esc(t('lib.more'))}">⋯</button>
     </div>
     <div class="card-info">
       <div class="card-name"><span>${esc(p.title || p.file)}</span></div>
       <div class="card-meta">${p.failed ? esc(t('pfail.cardHint')) : `${esc(t('lib.individual'))}${p.size ? ` · ${esc(fmtBytes(p.size))}` : ''}`}</div>
+    </div>
+  </article>`;
+}
+
+function pairCard(entry) {
+  const { lead: p, members, key } = entry;
+  const on = members.every((m) => lib.sel.has(`p:${m.id}`));
+  const label = insideName(p);
+  const formats = [...new Set(members.map((m) => splitName(insideName(m)).ext.replace('.', '').toUpperCase() || 'IMG'))].join('+');
+  return `<article class="card lib-loose${on ? ' sel' : ''}" data-pid="${esc(p.id)}" title="${esc(label)}" draggable="true">
+    <div class="shot">
+      ${p.thumb ? `<img src="${p.thumb}" alt="${esc(p.title)}" decoding="async">` : ''}
+      <span class="pair-badge">${esc(formats)}</span>
+      <button class="check-badge selbox${on ? ' on' : ''}" data-sel="g:${esc(key)}" aria-label="${esc(t('lib.select'))}" aria-pressed="${on}">✓</button>
+      <button class="pmenu" data-pmenu="${esc(`p:${p.id}`)}" aria-label="${esc(t('lib.more'))}">⋯</button>
+      <button class="pair-split" data-pair-split="${esc(key)}" title="${esc(t('pair.open'))}">${esc(t('pair.split'))}</button>
+    </div>
+    <div class="card-info">
+      <div class="card-name"><span>${esc(p.title || p.file)}</span></div>
+      <div class="card-meta">${esc(t('pair.meta', { formats }))} · ${esc(tN('lib.photosN', members.length))}</div>
     </div>
   </article>`;
 }
@@ -2428,17 +3214,24 @@ function ctxOpen(key) {
 /* ------------------------------------------------------- library actions */
 function dropPhotoFromMemory(id) {
   const p = photoById(id);
-  if (!p) return;
-  for (const url of [p.preview, p.thumb, p.large, p.originalUrl]) {
-    if (url && String(url).startsWith('blob:')) {
-      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
-    }
+  const clones = photos.filter((x) => x.virtualOf === id).map((x) => x.id);
+  const ids = [id, ...clones];
+  for (const pid of ids) {
+    const ph = photoById(pid);
+    if (ph) for (const u of photoUrls(ph)) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+    delete edits[pid];
+    delete editHist[pid];
+    delete trash[pid];
   }
-  photos = photos.filter((x) => x.id !== id);
-  delete edits[id];
+  delete vcopies[id];
+  photos = photos.filter((x) => !ids.includes(x.id));
+  cull.pin = cull.pin.filter((x) => !ids.includes(x));
   saveStore();
-  if (state.current === id) state.current = null;
-  lib.sel.delete(`p:${id}`);
+  saveEditHist();
+  saveTrash();
+  saveVcopies();
+  if (state.current && ids.includes(state.current)) state.current = null;
+  for (const pid of ids) lib.sel.delete(`p:${pid}`);
 }
 
 function renameLooseDialog(id) {
@@ -2751,8 +3544,11 @@ async function removeSelected(keys) {
   let files = 0;
   for (const key of keys) {
     if (key.startsWith('p:')) {
-      await removeLocal(key.slice(2));
-      dropPhotoFromMemory(key.slice(2));
+      const id = key.slice(2);
+      if (!trashPhoto(id)) {
+        await removeLocal(id);
+        dropPhotoFromMemory(id);
+      }
       loose += 1;
     } else {
       libHidden[hiddenKey(key.slice(2))] = Date.now();
@@ -2765,7 +3561,7 @@ async function removeSelected(keys) {
   buildFilmstrip();
   updateStatus();
   renderLibrary();
-  toast(files && !loose ? tN('lib.hiddenN', files) : tN('lib.removedN', loose + files), 3800);
+  toast(files && !loose ? tN('lib.hiddenN', files) : loose ? tN('lib.trashedN', loose) : tN('lib.removedN', loose + files), 3800);
 }
 
 async function deleteSelected(keys) {
@@ -2949,6 +3745,7 @@ function scheduleFolderHover(card) {
 
 async function enterFolder(handle, name, rootId) {
   lib.sel.clear();
+  if (libCollection !== 'folders') { libCollection = 'folders'; saveLibCollection(); }
   if (!(await ensurePermission(handle, 'read'))) {
     toast(t('lib.needPerm'), 3200);
     return;
@@ -3849,11 +4646,13 @@ function touchRecent(id) {
 function usePreset(id) {
   const preset = presetById(id);
   if (!preset || !state.current) return;
+  const before = cloneEdit(ensureEdit(state.current));
   applyPresetValues(ensureEdit(state.current), preset.adj, presetUI.intensity);
   state.lastPreset = id;
   state.preview = null;
   ppHover = null;
   touchRecent(id);
+  commitHistory(state.current, `preset.${preset.name}`, before);
   syncPanel();
   scheduleRender();
   saveSoon();
@@ -3881,8 +4680,9 @@ function applyBatch() {
   const set = stageSet(cull.round);
   if (!set.size) { toast(t('toast.noChecks')); return; }
   for (const id of set) {
-    ensureEdit(id);
+    const before = cloneEdit(ensureEdit(id));
     applyPresetValues(edits[id], preset.adj, 100);
+    commitHistory(id, `preset.${preset.name}`, before);
   }
   saveStore();
   if (state.current && set.has(state.current)) {
@@ -4455,6 +5255,7 @@ function makePanelGroup(key, title, headExtra = '') {
 
 let curveCv = null;
 let curveDrag = -1;
+let curveHistoryBefore = null;
 let curveChannel = 'rgb';
 let curveTabs = null;
 let curveHist = null;
@@ -4640,6 +5441,7 @@ function buildCurveGroup() {
   const touch = (e) => {
     e.preventDefault();
     if (!state.current) return;
+    curveHistoryBefore = cloneEdit(ensureEdit(state.current));
     const [nx, ny] = curvePointAt(e, cv);
     const ed = ensureEdit(state.current);
     const ch = curveChannel;
@@ -4685,11 +5487,14 @@ function buildCurveGroup() {
     curveDrag = -1;
     try { cv.releasePointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
     saveSoon();
+    if (state.current && curveHistoryBefore) commitHistory(state.current, 'hist.curve', curveHistoryBefore);
+    curveHistoryBefore = null;
   };
   cv.addEventListener('pointerup', release);
   cv.addEventListener('pointercancel', release);
   cv.addEventListener('dblclick', (e) => {
     if (!state.current) return;
+    const before = cloneEdit(ensureEdit(state.current));
     const [nx, ny] = curvePointAt(e, cv);
     const ed = ensureEdit(state.current);
     const ch = curveChannel;
@@ -4699,14 +5504,17 @@ function buildCurveGroup() {
     ed.curves[ch] = pts.filter((_, k) => k !== i).map((p) => [p[0], p[1]]);
     scheduleRender();
     saveSoon();
+    commitHistory(state.current, 'hist.curve', before);
     drawCurve();
   });
   g.el.querySelector('#curve-reset').addEventListener('click', (e) => {
     e.stopPropagation();
     if (!state.current) return;
+    const before = cloneEdit(ensureEdit(state.current));
     ensureEdit(state.current).curves = identityCurves();
     scheduleRender();
     saveSoon();
+    commitHistory(state.current, 'hist.curve', before);
     drawCurve();
   });
   drawCurve();
@@ -4718,6 +5526,7 @@ function setMix(dim, value) {
   ensureEdit(state.current).hsl[state.activeMix][dim] = value;
   scheduleRender();
   saveSoon();
+  scheduleHistory(state.current, 'hist.mix');
 }
 
 function syncMix() {
@@ -4733,6 +5542,7 @@ function setGrade(dim, value) {
   ensureEdit(state.current).grading[state.activeGrade][dim] = value;
   scheduleRender();
   saveSoon();
+  scheduleHistory(state.current, 'hist.grading');
 }
 
 function syncGrade() {
@@ -4809,6 +5619,7 @@ function buildGrading() {
     if (reset) ch.l = 0;
     scheduleRender();
     saveSoon();
+    scheduleHistory(state.current, 'hist.grading');
     syncGrade();
   });
 
@@ -4834,12 +5645,14 @@ function buildGrading() {
       ensureEdit(state.current).grading.blend = v;
       scheduleRender();
       saveSoon();
+      scheduleHistory(state.current, 'hist.grading');
     }),
     balance: mk('gradeBalance', t('grade.balance'), -100, 100, 0, INT, (v) => {
       if (!state.current) return;
       ensureEdit(state.current).grading.balance = v;
       scheduleRender();
       saveSoon();
+      scheduleHistory(state.current, 'hist.grading');
     }),
   };
 }
@@ -5015,6 +5828,7 @@ function buildPanel() {
         ensureEdit(state.current)[spec.key] = value;
         scheduleRender();
         saveSoon();
+        scheduleHistory(state.current, `slider.${spec.key}`);
       },
     });
     sliderEls.set(spec.key, el);
@@ -5030,6 +5844,7 @@ function buildPanel() {
         ensureEdit(state.current).bw = bwInput.checked;
         scheduleRender();
         saveSoon();
+        scheduleHistory(state.current, 'slider.bw');
       });
       groupBody.append(label);
     }
@@ -5065,8 +5880,9 @@ function updateMeta(p) {
 
 function buildFilmstrip() {
   els.filmstrip.innerHTML = photos.map((p) => `
-    <div class="strip-item" data-id="${p.id}" title="${p.title}">
-      <img src="${p.thumb}" alt="${p.title}" loading="lazy" decoding="async">
+    <div class="strip-item${p.virtualOf ? ' vc' : ''}${state.devSel.has(p.id) ? ' selected' : ''}" data-id="${p.id}" title="${esc(p.title)}">
+      <img src="${p.thumb}" alt="${esc(p.title)}" loading="lazy" decoding="async">
+      ${p.virtualOf ? `<span class="vc-badge">VC</span>` : ''}
     </div>`).join('');
 }
 
@@ -5074,6 +5890,7 @@ function updateFilmstrip() {
   for (const item of els.filmstrip.querySelectorAll('.strip-item')) {
     const active = item.dataset.id === state.current;
     item.classList.toggle('active', active);
+    item.classList.toggle('selected', state.devSel.has(item.dataset.id));
     if (active) {
       const left = item.offsetLeft - (els.filmstrip.clientWidth - item.clientWidth) / 2;
       els.filmstrip.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
@@ -6280,6 +7097,19 @@ function bindEvents() {
     lib.sort = els.libSort.value;
     renderLibrary();
   });
+  els.libNav.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-libview]');
+    if (b) setLibCollection(b.dataset.libview);
+  });
+  els.libPairing.checked = pairingOn;
+  els.libPairing.addEventListener('change', () => {
+    pairingOn = !!els.libPairing.checked;
+    savePairing();
+    renderLibrary();
+  });
+  els.libIntro.addEventListener('click', (e) => {
+    if (e.target.closest('#lib-trash-empty')) openPurgeDialog(Object.keys(trash));
+  });
   els.libCrumbs.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-crumb]');
     if (!btn) return;
@@ -6307,10 +7137,16 @@ function bindEvents() {
   });
   els.libGrid.addEventListener('click', (e) => {
     closeCtxMenu();
+    const restore = e.target.closest('[data-trash-restore]');
+    if (restore) { restorePhoto(restore.dataset.trashRestore); return; }
+    const purge = e.target.closest('[data-trash-purge]');
+    if (purge) { openPurgeDialog([purge.dataset.trashPurge]); return; }
+    const pair = e.target.closest('[data-pair-split]');
+    if (pair) { openPairModal(pair.dataset.pairSplit); return; }
     const sel = e.target.closest('[data-sel]');
     if (sel) {
       e.stopPropagation();
-      selToggle(sel.dataset.sel);
+      toggleLibSel(sel.dataset.sel);
       return;
     }
     const pmenu = e.target.closest('[data-pmenu]');
@@ -6347,7 +7183,12 @@ function bindEvents() {
   els.libGrid.addEventListener('dragstart', (e) => {
     const card = e.target.closest('.lib-loose');
     if (!card) return;
-    const keys = lib.sel.has(`p:${card.dataset.pid}`) ? [...lib.sel].filter((k) => k.startsWith('p:')) : [`p:${card.dataset.pid}`];
+    let keys;
+    if (lib.sel.has(`p:${card.dataset.pid}`)) keys = [...lib.sel].filter((k) => k.startsWith('p:'));
+    else {
+      const pair = [...pairIndex.values()].find((ids) => ids.includes(card.dataset.pid));
+      keys = pair ? pair.map((id) => `p:${id}`) : [`p:${card.dataset.pid}`];
+    }
     e.dataTransfer.setData('application/x-joy-photos', JSON.stringify(keys));
     e.dataTransfer.effectAllowed = 'move';
   });
@@ -6501,7 +7342,16 @@ function bindEvents() {
 
   els.filmstrip.addEventListener('click', (e) => {
     const item = e.target.closest('.strip-item');
-    if (item) openPhoto(item.dataset.id);
+    if (!item) return;
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      const id = item.dataset.id;
+      if (id === state.current) { state.devSel.delete(id); } else if (state.devSel.has(id)) state.devSel.delete(id);
+      else state.devSel.add(id);
+      updateFilmstrip();
+      return;
+    }
+    state.devSel.clear();
+    openPhoto(item.dataset.id);
   });
 
   els.before.addEventListener('pointerdown', (e) => {
@@ -6523,10 +7373,12 @@ function bindEvents() {
   els.cropDone.addEventListener('click', () => setCrop(false));
   els.cropReset.addEventListener('click', () => {
     if (!state.current) return;
+    const before = cloneEdit(ensureEdit(state.current));
     state.cropAspect = 0;
     els.cropAspect.value = 'free';
     ensureEdit(state.current).crop = { ...FULL_CROP };
     saveSoon();
+    commitHistory(state.current, 'hist.crop', before);
     layoutCrop();
   });
   els.cropGuide.addEventListener('click', () => {
@@ -6551,15 +7403,22 @@ function bindEvents() {
 
   els.reset.addEventListener('click', () => {
     if (!state.current) return;
+    const id = state.current;
+    const before = cloneEdit(ensureEdit(id));
     state.cropAspect = 0;
     els.cropAspect.value = 'free';
-    applyEdit(ensureEdit(state.current), newEdit());
+    applyEdit(ensureEdit(id), newEdit());
+    commitHistory(id, 'editor.reset', before);
     syncPanel();
     renderPresets();
     scheduleRender();
     saveSoon();
     toast(t('toast.reset'));
   });
+
+  els.copyBtn.addEventListener('click', openCopyDialog);
+  els.pasteBtn.addEventListener('click', openPasteDialog);
+  els.versionsBtn.addEventListener('click', openVersions);
 
   els.export.addEventListener('click', exportPhoto);
   els.exportVideo.addEventListener('click', openVideoExport);
@@ -6593,12 +7452,26 @@ function bindEvents() {
     }
     if (e.target instanceof Element && e.target.closest('input, textarea, select, .slider')) return;
     if (e.ctrlKey || e.metaKey) {
-      if (e.key.toLowerCase() === 's' && photos.length) {
+      const k = e.key.toLowerCase();
+      if (k === 's' && photos.length) {
         e.preventDefault();
         openSave();
-      } else if (e.key.toLowerCase() === 'z' && state.view === 'cull' && !e.shiftKey) {
+      } else if (k === 'z' && state.view === 'edit') {
+        e.preventDefault();
+        if (e.shiftKey) redoEdit();
+        else undoEdit();
+      } else if (k === 'y' && state.view === 'edit') {
+        e.preventDefault();
+        redoEdit();
+      } else if (k === 'z' && state.view === 'cull' && !e.shiftKey) {
         e.preventDefault();
         undoLast();
+      } else if (e.shiftKey && k === 'c' && state.view === 'edit') {
+        e.preventDefault();
+        openCopyDialog();
+      } else if (e.shiftKey && k === 'v' && state.view === 'edit') {
+        e.preventDefault();
+        openPasteDialog();
       }
       return;
     }
@@ -6836,6 +7709,7 @@ async function init() {
   }
   for (const p of photos) if (libNames[p.id]) p.title = libNames[p.id];
   await loadFoldersIntoLib();
+  syncVirtualCopies();
   resort();
   loadCullState();
   buildPanel();
