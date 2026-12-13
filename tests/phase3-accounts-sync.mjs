@@ -55,6 +55,8 @@ await poll(`document.querySelectorAll('#lib-grid .lib-loose').length >= 1`, 9000
 await ev(`location.hash = '#/presets'`);
 await poll(`document.querySelectorAll('.preset-card').length >= 7`, 30000);
 await ev(`document.querySelector('.preset-card').click()`);
+await poll(`!document.getElementById('pv-modal').hidden`, 8000);
+await ev(`document.getElementById('pvm-apply').click()`);
 await poll(`!!localStorage.getItem('joy.edits.v1')`, 8000);
 const localEditId = await ev(`Object.keys(JSON.parse(localStorage.getItem('joy.edits.v1')))[0]`);
 ok('a real local edit exists before any account work', !!localEditId, String(localEditId));

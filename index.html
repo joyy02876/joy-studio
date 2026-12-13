@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#F4F0E8">
 <title>JOY STUDIO — Your photographs. Your workflow.</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2330271F'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%238A674B' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=49">
-<link rel="stylesheet" href="css/redesign.css?v=49">
+<link rel="stylesheet" href="css/style.css?v=50">
+<link rel="stylesheet" href="css/redesign.css?v=50">
 <script>
 /* Set the theme before first paint so there is no flash. Mirrors js/app.js. */
 (function () {
@@ -32,11 +32,10 @@
 
   <!-- SIDEBAR ---------------------------------------------------------- -->
   <aside class="side" id="side" aria-label="Sections">
-    <a class="side-brand brand" href="#/home" aria-label="JOY STUDIO home">JOY<span>STUDIO</span></a>
-    <button class="side-ws" id="side-ws" type="button" title="Rename this workspace" aria-label="Rename this workspace">
-      <span class="ws-mark" aria-hidden="true"></span>
-      <span class="ws-txt"><b id="ws-name">My Studio</b><small data-i18n="side.local">Local workspace</small></span>
-    </button>
+    <a class="side-brand brand" href="#/home" aria-label="JOY STUDIO home">
+      <span class="joy-mark" aria-hidden="true"></span>
+      <span class="brand-word">JOY<span>STUDIO</span></span>
+    </a>
     <nav class="side-nav" aria-label="Workspace">
       <a href="#/home" data-tab="home" class="nav-item">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></svg>
@@ -72,15 +71,10 @@
 
   <div class="app-main">
     <header class="topbar">
-      <a class="brand m-brand" href="#/home" aria-label="JOY STUDIO home">JOY<span>STUDIO</span></a>
-      <div class="stages" id="stages" aria-label="Rounds" data-i18n-aria="stages.label"></div>
-      <span class="sp"></span>
-      <div class="top-right">
-        <span class="status" id="status"></span>
-        <button class="lang-btn" id="btn-lang" aria-label="Language">EN</button>
-        <button class="ghost-btn" id="btn-help" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" data-i18n-title="help.title" data-i18n-aria="help.title">?</button>
-        <button class="btn primary small" id="btn-save" data-i18n="save">Save</button>
-      </div>
+      <a class="brand m-brand" href="#/home" aria-label="JOY STUDIO home">
+        <span class="joy-mark" aria-hidden="true"></span>
+        <span class="brand-word">JOY<span>STUDIO</span></span>
+      </a>
     </header>
 
     <main>
@@ -91,44 +85,45 @@
 
       <!-- LIBRARY ----------------------------------------------------- -->
       <section id="view-library" class="view" hidden>
-        <div class="lib-nav" id="lib-nav" role="tablist" aria-label="Library sections">
-          <button class="lnav active" data-libview="all" data-i18n="nav.all">All Photos</button>
-          <button class="lnav" data-libview="recent" data-i18n="nav.recent">Recently Added</button>
-          <button class="lnav" data-libview="trash" data-i18n="nav.trash">Recently Deleted</button>
-          <button class="lnav" data-libview="edited" data-i18n="nav.edited">Edited</button>
-          <span class="sp"></span>
-        </div>
         <div class="lib-bar">
-          <div class="crumbs" id="lib-crumbs"></div>
-          <span class="sp"></span>
-          <input class="lib-search" id="lib-search" type="search" placeholder="Search library" data-i18n-ph="lib.searchPh" autocomplete="off">
-          <select id="lib-sort" class="lib-sort" aria-label="Sort library">
-            <option value="name" data-i18n="lib.sort.name">Name</option>
-            <option value="date" data-i18n="lib.sort.date">Recent</option>
-          </select>
-          <div class="lib-density" id="lib-density" role="group" aria-label="Thumbnail size">
-            <button class="tbtn dens" data-density="compact" title="Small thumbnails" data-i18n-title="lib.densityS">S</button>
-            <button class="tbtn dens" data-density="comfortable" title="Medium thumbnails" data-i18n-title="lib.densityM">M</button>
-            <button class="tbtn dens" data-density="large" title="Large thumbnails" data-i18n-title="lib.densityL">L</button>
+          <div class="lib-nav" id="lib-nav" role="tablist" aria-label="Library sections">
+            <button class="lnav active" data-libview="all" data-i18n="nav.all">All Photos</button>
+            <button class="lnav" data-libview="recent" data-i18n="nav.recent">Recently Added</button>
+            <button class="lnav" data-libview="trash" data-i18n="nav.trash">Recently Deleted</button>
+            <button class="lnav" data-libview="edited" data-i18n="nav.edited">Edited</button>
           </div>
-          <button class="tbtn bar-more-btn" id="lib-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="lib.moreActions">More</button>
-          <div class="bar-menu" id="lib-menu" role="menu" hidden>
-            <button class="tbtn" id="lib-new" role="menuitem" data-i18n="lib.new">New folder</button>
-            <button class="tbtn" id="lib-import-photos" role="menuitem" data-i18n="lib.importPhotos">Import photos</button>
-            <button class="tbtn primary" id="lib-import" role="menuitem" data-i18n="lib.import">Import folder</button>
-            <div class="bar-menu-sep"></div>
-            <label class="pair-toggle" title="Show RAW+JPEG captures as one card">
-              <input type="checkbox" id="lib-pairing" checked>
-              <span data-i18n="nav.pairing">RAW+JPEG pairing</span>
-            </label>
-            <label class="lib-date-toggle" title="Show capture date on cards">
-              <input type="checkbox" id="lib-dates">
-              <span data-i18n="lib.dates">Dates</span>
-            </label>
-            <div class="bar-menu-sep"></div>
-            <button class="tbtn" id="lib-cache" role="menuitem" data-i18n-title="lib.clearTitle">Clear thumbnail cache</button>
+          <div class="lib-tools">
+            <input class="lib-search" id="lib-search" type="search" placeholder="Search library" data-i18n-ph="lib.searchPh" autocomplete="off">
+            <select id="lib-sort" class="lib-sort" aria-label="Sort library">
+              <option value="name" data-i18n="lib.sort.name">Name</option>
+              <option value="date" data-i18n="lib.sort.date">Recent</option>
+            </select>
+            <div class="lib-density" id="lib-density" role="group" aria-label="Thumbnail size">
+              <button class="tbtn dens" data-density="compact" title="Small thumbnails" data-i18n-title="lib.densityS">S</button>
+              <button class="tbtn dens" data-density="comfortable" title="Medium thumbnails" data-i18n-title="lib.densityM">M</button>
+              <button class="tbtn dens" data-density="large" title="Large thumbnails" data-i18n-title="lib.densityL">L</button>
+            </div>
+            <button class="tbtn bar-more-btn" id="lib-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="lib.moreActions">More</button>
+            <div class="bar-menu" id="lib-menu" role="menu" hidden>
+              <button class="tbtn" id="lib-new" role="menuitem" data-i18n="lib.new">New folder</button>
+              <button class="tbtn" id="lib-import-photos" role="menuitem" data-i18n="lib.importPhotos">Import photos</button>
+              <button class="tbtn primary" id="lib-import" role="menuitem" data-i18n="lib.import">Import folder</button>
+              <div class="bar-menu-sep"></div>
+              <div class="lib-raw-modes" role="radiogroup" aria-label="RAW and JPEG display">
+                <button type="button" class="raw-mode" data-rawmode="both" role="radio" aria-checked="true" data-i18n="rawmode.both">RAW + JPEG</button>
+                <button type="button" class="raw-mode" data-rawmode="raw" role="radio" aria-checked="false" data-i18n="rawmode.raw">RAW only</button>
+                <button type="button" class="raw-mode" data-rawmode="jpg" role="radio" aria-checked="false" data-i18n="rawmode.jpg">JPEG only</button>
+              </div>
+              <label class="lib-date-toggle" title="Show capture date on cards">
+                <input type="checkbox" id="lib-dates">
+                <span data-i18n="lib.dates">Dates</span>
+              </label>
+              <div class="bar-menu-sep"></div>
+              <button class="tbtn" id="lib-cache" role="menuitem" data-i18n-title="lib.clearTitle">Clear thumbnail cache</button>
+            </div>
           </div>
         </div>
+        <div class="lib-loc"><div class="crumbs" id="lib-crumbs" hidden></div></div>
         <div class="lib-selbar" id="lib-selbar" hidden>
           <span class="selbar-count" id="lib-sel-count"></span>
           <button class="tbtn" id="lib-sel-all" data-i18n="lib.selAll">Select all</button>
@@ -158,13 +153,15 @@
           </label>
           <span class="count" id="count"></span>
           <span class="sp"></span>
-          <button class="tbtn" id="btn-pin"><span data-i18n="bar.pin">Compare picked</span> <kbd>V</kbd></button>
+          <button class="tbtn" id="btn-pin" data-i18n-title="bar.pinTitle"><span data-i18n="bar.pin">Compare Selected</span> <kbd>V</kbd></button>
           <button class="tbtn" id="btn-pick-current"><span data-i18n="bar.pick">Pick</span> <kbd>P</kbd></button>
-          <button class="tbtn danger" id="btn-reject-batch" data-i18n-title="bar.rejectBatchTitle"><span data-i18n="bar.rejectBatch">Rejected</span> <span id="reject-count">(0)</span></button>
-          <button class="tbtn" id="btn-cine"><span data-i18n="bar.fullscreen">Full screen</span> <kbd>Space</kbd></button>
           <button class="tbtn primary" id="btn-develop" data-i18n="bar.develop">Develop</button>
+          <button class="tbtn primary finalize" id="btn-finalize" data-i18n="fin.btn">Finalize Culling</button>
           <button class="tbtn bar-more-btn" id="btn-cull-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="bar.more">More</button>
           <div class="bar-menu cull-menu" id="cull-menu" role="menu" hidden>
+            <button class="tbtn danger" id="btn-reject-batch" role="menuitem" data-i18n-title="bar.rejectBatchTitle"><span data-i18n="bar.rejectBatch">Rejected</span> <span id="reject-count">(0)</span></button>
+            <button class="tbtn" id="btn-cine" role="menuitem"><span data-i18n="bar.fullscreen">Full screen</span> <kbd>Space</kbd></button>
+            <div class="bar-menu-sep"></div>
             <button class="tbtn add-btn" id="btn-add-files" role="menuitem" data-i18n="bar.addFiles" data-i18n-title="bar.addFilesTitle">Files</button>
             <button class="tbtn add-btn" id="btn-add-folder" role="menuitem" data-i18n="bar.addFolder" data-i18n-title="bar.addFolderTitle">Folder</button>
             <div class="bar-menu-sep"></div>
@@ -193,9 +190,7 @@
               <span class="pin-text" id="pin-text"></span>
               <button class="tbtn" id="btn-pin-clear" role="menuitem" data-i18n="bar.clear">Clear</button>
             </span>
-            <button class="tbtn" id="btn-next" role="menuitem"><span data-i18n="bar.next">Next round</span> <kbd>N</kbd></button>
             <button class="tbtn danger" id="btn-delete" role="menuitem" data-i18n-title="bar.deleteTitle"><span data-i18n="bar.delete">Delete</span> <kbd>Del</kbd></button>
-            <button class="tbtn finalize" id="btn-finalize" role="menuitem" data-i18n="fin.btn">Finalize cull</button>
             <button class="tbtn" id="btn-labels" role="menuitem" data-i18n="bar.labels">Labels</button>
             <button class="tbtn" id="btn-keys" role="menuitem" data-i18n="bar.keys">Keys</button>
           </div>
@@ -215,7 +210,6 @@
           <span><kbd>Z</kbd> <span data-i18n="hint.zoom">100% zoom</span></span>
           <span><kbd>⌘Z</kbd> <span data-i18n="hint.undo">undo</span></span>
           <span><kbd>Shift</kbd><kbd>1–5</kbd> <span data-i18n="hint.labels">color label</span></span>
-          <span><kbd>N</kbd> <span data-i18n="hint.next">next round</span></span>
           <span><kbd>B</kbd> <span data-i18n="hint.back">back</span></span>
           <span><kbd>F</kbd> <span data-i18n="hint.view">view</span></span>
         </div>
@@ -227,10 +221,7 @@
         <div class="pv-head">
           <div>
             <h2 data-i18n="nav.presets">Presets</h2>
-            <p class="pv-sub" data-i18n="pv.sub">Your creative looks, applied in one click.</p>
-          </div>
-          <div class="pv-actions">
-            <button class="tbtn" id="pv-develop" data-i18n="pv.openDev">Open in Develop</button>
+            <p class="pv-sub" data-i18n="pv.sub">Explore creative looks on sample photographs. Your photos are never touched while you browse.</p>
           </div>
         </div>
         <div class="pv-preview">
@@ -291,7 +282,6 @@
               <button class="btn ghost" id="btn-versions" data-i18n="vc.versions" data-i18n-title="vc.versionsTitle">Versions</button>
               <button class="btn ghost" id="btn-reset" title="Reset all adjustments" data-i18n="editor.reset" data-i18n-title="editor.resetTitle">Reset</button>
               <button class="btn ghost" id="btn-export-video" data-i18n="editor.video" data-i18n-title="editor.videoTitle">Video</button>
-              <span class="ws-pick" data-ws-swatches title="Canvas colour — viewing only" aria-label="Canvas colour"></span>
               <button class="btn primary" id="btn-export" title="Export the current look" data-i18n="editor.export" data-i18n-title="editor.exportTitle">Export</button>
             </div>
             <div class="crop-bar" id="crop-bar" hidden>
@@ -320,6 +310,12 @@
             <div class="panel-scroll" id="panel-scroll"></div>
             <div class="panel-foot" data-i18n-html="panel.footHtml">Double-click = reset · <kbd>Shift</kbd> = fine</div>
           </aside>
+        </div>
+        <div class="dev-empty" id="dev-empty" hidden>
+          <span class="dev-empty-mark joy-mark" aria-hidden="true"></span>
+          <h2 data-i18n="dev.emptyTitle">You haven't imported any photos yet.</h2>
+          <p data-i18n="dev.emptyLead">Importing photos is the first step. Choose files from this device and they will be available in Library, Cull and Develop.</p>
+          <button type="button" class="btn primary" data-dev-import data-i18n="home.importPhotos">Import photos</button>
         </div>
         <div class="filmstrip" id="filmstrip" aria-label="Photos"></div>
       </section>
@@ -357,6 +353,41 @@
   </div>
   <div class="panes" id="panes"></div>
   <div class="vstrip" id="vstrip" hidden></div>
+</div>
+
+<!-- PRESET PREVIEW ----------------------------------------------------- -->
+<div class="pvm" id="pv-modal" hidden>
+  <div class="pvm-box" role="dialog" aria-modal="true" aria-labelledby="pvm-name">
+    <div class="pvm-head">
+      <div class="pvm-title">
+        <span class="pvm-kicker" data-i18n="pv.previewKicker">Preset preview</span>
+        <h3 id="pvm-name"></h3>
+        <p id="pvm-source"></p>
+      </div>
+      <button type="button" class="pvm-close" id="pvm-close" aria-label="Close preview" data-i18n-aria="pv.close">×</button>
+    </div>
+    <div class="pvm-stage">
+      <figure class="pvm-fig">
+        <canvas id="pvm-before"></canvas>
+        <figcaption data-i18n="pv.before">Before</figcaption>
+      </figure>
+      <figure class="pvm-fig">
+        <canvas id="pvm-after"></canvas>
+        <figcaption data-i18n="pv.after">After</figcaption>
+      </figure>
+    </div>
+    <div class="pvm-scenes" id="pvm-scenes" role="group" aria-label="Sample photograph"></div>
+    <div class="pvm-cats" id="pvm-cats" role="group" aria-label="Preset category"></div>
+    <div class="pvm-nav">
+      <button type="button" class="tbtn" id="pvm-prev" data-i18n="pv.prev">Previous preset</button>
+      <span class="pvm-count" id="pvm-count"></span>
+      <button type="button" class="tbtn" id="pvm-next" data-i18n="pv.next">Next preset</button>
+      <span class="sp"></span>
+      <button type="button" class="tbtn" id="pvm-close-2" data-i18n="pv.closeBtn">Close</button>
+      <button type="button" class="tbtn primary" id="pvm-apply" data-i18n="pv.apply">Apply to Current Photo</button>
+    </div>
+    <p class="pvm-note" data-i18n="pv.isolated">Previewing only. Browsing a preset never changes your photo, its history or its saved state.</p>
+  </div>
 </div>
 
 <!-- MODAL ------------------------------------------------------------- -->
@@ -408,7 +439,7 @@
       <div class="theme-cards" id="ob-themes">
         <button class="theme-card" data-theme-choice="atelier">
           <span class="tp" data-theme="atelier"><span class="tp-side"></span><span class="tp-main"><i class="tp-bar"></i><span class="tp-grid"><b></b><b></b><b></b><b></b></span></span></span>
-          <span class="tc-name" data-i18n="theme.atelier">Atelier</span>
+          <span class="tc-name" data-i18n="theme.atelier">Atelier Warm</span>
           <span class="tc-desc" data-i18n="theme.atelierDesc">Warm, editorial</span>
         </button>
         <button class="theme-card" data-theme-choice="studio">
@@ -433,7 +464,7 @@
       <h2 data-i18n="ob.flowTitle">One quiet path, five rooms</h2>
       <div class="flow-list">
         <div class="flow-row"><span class="fr-ic" aria-hidden="true">▦</span><div><b data-i18n="tab.library">Library</b><small data-i18n="ob.flow.library">Organize and browse photographs.</small></div></div>
-        <div class="flow-row"><span class="fr-ic" aria-hidden="true">⚑</span><div><b data-i18n="tab.cull">Cull</b><small data-i18n="ob.flow.cull">Keep the best frames, round after round.</small></div></div>
+        <div class="flow-row"><span class="fr-ic" aria-hidden="true">⚑</span><div><b data-i18n="tab.cull">Cull</b><small data-i18n="ob.flow.cull">Keep the best frames and let the rest go.</small></div></div>
         <div class="flow-row"><span class="fr-ic" aria-hidden="true">◐</span><div><b data-i18n="tab.develop">Develop</b><small data-i18n="ob.flow.develop">RAW previews, light and color, precisely.</small></div></div>
         <div class="flow-row"><span class="fr-ic" aria-hidden="true">✦</span><div><b data-i18n="nav.presets">Presets</b><small data-i18n="ob.flow.presets">Save and reuse your looks.</small></div></div>
         <div class="flow-row"><span class="fr-ic" aria-hidden="true">↗</span><div><b data-i18n="editor.export">Export</b><small data-i18n="ob.flow.export">Finish and download your work.</small></div></div>
@@ -449,6 +480,6 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <div class="ctxmenu" id="ctxmenu" hidden role="menu"></div>
 
-<script type="module" src="js/app.js?v=49"></script>
+<script type="module" src="js/app.js?v=50"></script>
 </body>
 </html>

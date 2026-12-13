@@ -1,5 +1,5 @@
-// Import visibility + Develop backdrop control: files stay visible where imported,
-// Edited/Trash jump to All Photos, the Develop stage keeps only the color picker.
+// Import visibility: files stay visible where imported, and Edited/Trash jump to All Photos.
+// The viewer background colour feature is gone from Develop, Library and Cull.
 //   node tests/library-imports-ui.mjs
 //   JOY_BASE=https://joyy02876.github.io/joy-studio/ node tests/library-imports-ui.mjs
 const FILES = ['/tmp/joy_imports/mix39a.jpg','/tmp/joy_imports/mix39b.jpg'];
@@ -44,14 +44,8 @@ ok('import from Edited switches to All Photos', true);
 await ev(`document.querySelector('#lib-grid .lib-loose').dispatchEvent(new MouseEvent('click',{bubbles:true}))`);
 await poll(`location.hash.startsWith('#/edit/') && !document.getElementById('view-edit').hidden`);
 ok('develop opens from the grid', true);
-const wsInfo = await ev(`(() => { const h = document.querySelector('#stage-tools [data-ws-swatches]'); return { cls: h.className, presets: h.querySelectorAll('[data-ws]').length, colors: h.querySelectorAll('input[type=color]').length }; })()`);
-ok('develop keeps the full canvas colour picker', wsInfo.presets === 5 && wsInfo.colors === 1 && !/color-only/.test(wsInfo.cls), JSON.stringify(wsInfo));
-const before = await ev(`getComputedStyle(document.documentElement).getPropertyValue('--ws-bg').trim()`);
-await ev(`(() => { const i = document.querySelector('#stage-tools [data-ws-custom]'); i.value = '#123456'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-await wait(300);
-const after = await ev(`getComputedStyle(document.documentElement).getPropertyValue('--ws-bg').trim()`);
-ok('color control changes the photo backdrop', after.toLowerCase() === '#123456' && before !== after, `${before} -> ${after}`);
-ok('chosen backdrop persists', await ev(`localStorage.getItem('joy.workspace.bg.v1').includes('#123456')`));
+const wsInfo = await ev(`({ pickers: document.querySelectorAll('#stage-tools [data-ws], #stage-tools [data-ws-swatches], #stage-tools [data-ws-custom], #stage-tools input[type=color], .ws-pick, .ws-dot, .ws-custom').length, saved: localStorage.getItem('joy.workspace.bg.v1') })`);
+ok('the viewer background picker is fully removed from Develop', wsInfo.pickers === 0 && wsInfo.saved === null, JSON.stringify(wsInfo));
 // Cull and Library no longer carry canvas pickers
 await ev(`location.hash = '#/cull'`); await wait(700);
 ok('cull has no canvas picker', await ev(`document.querySelectorAll('.cull-bar [data-ws]').length === 0`));

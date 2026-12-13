@@ -230,11 +230,8 @@ const SHORTCUTS = [
   ['Del', 'help.del'],
   ['⌘/Ctrl + Z', 'help.undo'],
   ['Shift + 1 2 3 4 5', 'help.labels'],
-  ['N', 'help.n'],
-  ['B', 'help.b'],
   ['F', 'help.f'],
   ['Ctrl + S', 'help.s'],
-  ['Shift + W', 'help.ws'],
   ['?', 'help.question'],
   ['Esc', 'help.esc'],
 ];
@@ -260,10 +257,6 @@ const timeOf = (p) => p.time || 0;
 const els = {
   viewCull: $('#view-cull'),
   viewEdit: $('#view-edit'),
-  stages: $('#stages'),
-  status: $('#status'),
-  save: $('#btn-save'),
-  help: $('#btn-help'),
   grid: $('#grid'),
   show: $('#f-show'),
   sort: $('#f-sort'),
@@ -277,7 +270,6 @@ const els = {
   pinText: $('#pin-text'),
   pin: $('#btn-pin'),
   pinClear: $('#btn-pin-clear'),
-  next: $('#btn-next'),
   deleteBtn: $('#btn-delete'),
   rejectBatch: $('#btn-reject-batch'),
   rejectCount: $('#reject-count'),
@@ -292,7 +284,6 @@ const els = {
   count: $('#count'),
   addFiles: $('#btn-add-files'),
   addFolder: $('#btn-add-folder'),
-  lang: $('#btn-lang'),
   stage: $('#stage'),
   stageTools: $('#stage-tools'),
   canvas: $('#canvas'),
@@ -323,7 +314,6 @@ const els = {
   pasteBtn: $('#btn-paste'),
   versionsBtn: $('#btn-versions'),
   libNav: $('#lib-nav'),
-  libPairing: $('#lib-pairing'),
   export: $('#btn-export'),
   exportVideo: $('#btn-export-video'),
   toast: $('#toast'),
@@ -366,8 +356,6 @@ const els = {
   // redesign shell (v46)
   side: $('#side'),
   btnSide: $('#btn-side'),
-  sideWs: $('#side-ws'),
-  wsName: $('#ws-name'),
   btnSettings: $('#btn-settings'),
   mSettings: $('#m-settings'),
   viewHome: $('#view-home'),
@@ -386,7 +374,6 @@ const els = {
   pvScenes: $('#pv-scenes'),
   pvNote: $('#pv-note'),
   pvGrid: $('#pv-grid'),
-  pvDevelop: $('#pv-develop'),
   onboard: $('#onboard'),
   obStart: $('#ob-start'),
   obExplore: $('#ob-explore'),
@@ -464,8 +451,10 @@ const VCOPY_KEY = 'joy.vcopies.v1';
 const vcopies = readStore(VCOPY_KEY, {});
 const HIST_KEY = 'joy.hist.v1';
 const editHist = readStore(HIST_KEY, {});
-const PAIRING_KEY = 'joy.pairing.v1';
-let pairingOn = readStore(PAIRING_KEY, true) !== false;
+const RAWMODE_KEY = 'joy.rawmode.v1';
+const RAW_MODES = ['both', 'raw', 'jpg'];
+let rawMode = readStore(RAWMODE_KEY, 'both');
+if (!RAW_MODES.includes(rawMode)) rawMode = 'both';
 const NAV_KEY = 'joy.libnav.v1';
 const NAV_VIEWS = ['all', 'recent', 'trash', 'edited'];
 let libCollection = NAV_VIEWS.includes(readStore(NAV_KEY, 'all')) ? readStore(NAV_KEY, 'all') : 'all';
@@ -485,7 +474,7 @@ const unpaired = new Set(readStore(UNPAIR_KEY, []) || []);
 const saveTrash = () => { try { localStorage.setItem(TRASH_KEY, JSON.stringify(trash)); } catch { /* private mode */ } };
 const saveVcopies = () => { try { localStorage.setItem(VCOPY_KEY, JSON.stringify(vcopies)); } catch { /* private mode */ } };
 const saveEditHist = () => { try { localStorage.setItem(HIST_KEY, JSON.stringify(editHist)); } catch { /* private mode */ } };
-const savePairing = () => { try { localStorage.setItem(PAIRING_KEY, JSON.stringify(pairingOn)); } catch { /* private mode */ } };
+const saveRawMode = () => { try { localStorage.setItem(RAWMODE_KEY, JSON.stringify(rawMode)); } catch { /* private mode */ } };
 const saveLibCollection = () => { try { localStorage.setItem(NAV_KEY, JSON.stringify(libCollection)); } catch { /* private mode */ } };
 const saveDensity = () => { try { localStorage.setItem(GRID_KEY, JSON.stringify(libDensity)); } catch { /* private mode */ } };
 const saveDates = () => { try { localStorage.setItem(DATES_KEY, JSON.stringify(libShowDates)); } catch { /* private mode */ } };
@@ -706,18 +695,25 @@ function deleteVirtualCopy(id) {
 /* RAW+JPEG logical pairing (display grouping only; both files stay intact) */
 const RAW_FILE_RE = /\.(cr2|cr3|crw|nef|nrw|arw|srf|sr2|raf|rw2|orf|dng|pef|srw|3fr|iiq|mos)$/i;
 const JPG_FILE_RE = /\.(jpe?g|png|webp|heic|heif|tiff?)$/i;
+const JPEG_ONLY_RE = /\.jpe?g$/i;
 const pairIndex = new Map();
 function insideName(p) {
-  return p?.originalName || p?.file || p?.title || '';
+  return p?.originalName || p?.file || p?.title || p?.name || '';
 }
 function isRawPhoto(p) {
   return !!p?.raw || RAW_FILE_RE.test(insideName(p));
+}
+function rawModeList(list) {
+  if (rawMode === 'raw') return list.filter(isRawPhoto);
+  if (rawMode === 'jpg') return list.filter((p) => !isRawPhoto(p) && JPEG_ONLY_RE.test(insideName(p)));
+  return list;
 }
 function pairStem(p) {
   return splitName(insideName(p)).stem.toLowerCase().replace(/[\s_-]+/g, '');
 }
 function groupPairs(list) {
-  if (!pairingOn) return list.map((p) => ({ lead: p, members: [p] }));
+  list = rawModeList(list);
+  if (rawMode !== 'both') { pairIndex.clear(); return list.map((p) => ({ lead: p, members: [p] })); }
   const buckets = new Map();
   for (const p of list) {
     const key = p.virtualOf ? `solo:${p.id}` : `pair:${p.handle ? p.srcName || '' : 'lib'}:${pairStem(p)}`;
@@ -846,81 +842,6 @@ function saveSoon() {
   }, 250);
 }
 
-/* -------------------------------------------------------- workspace backdrop */
-const WS_KEY = 'joy.workspace.bg.v1';
-const WS_PRESETS = [
-  ['#000000', 'ws.black'], ['#202020', 'ws.dark'], ['#808080', 'ws.mid'],
-  ['#d0d0d0', 'ws.light'], ['#ffffff', 'ws.white'],
-];
-const workspace = Object.assign({ bg: '#202020', custom: '#3b4048' }, readStore(WS_KEY, {}));
-let wsChosen = readStore(WS_KEY, null) != null;
-if (!/^#[0-9a-f]{6}$/i.test(workspace.bg)) workspace.bg = '#202020';
-if (!/^#[0-9a-f]{6}$/i.test(workspace.custom)) workspace.custom = '#3b4048';
-
-function wsLum(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
-    const c = v / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
-}
-
-function applyWorkspaceBg() {
-  const root = document.documentElement;
-  root.style.setProperty('--ws-bg', workspace.bg);
-  const lum = wsLum(workspace.bg);
-  root.classList.toggle('ws-light', lum > 0.5);
-  root.classList.toggle('ws-mid', lum <= 0.5 && lum > 0.16);
-  document.querySelectorAll('[data-ws]').forEach((b) => {
-    b.classList.toggle('on', b.dataset.ws.toLowerCase() === workspace.bg.toLowerCase());
-  });
-  document.querySelectorAll('[data-ws-custom]').forEach((inp) => {
-    inp.value = workspace.custom;
-    inp.closest('.ws-custom')?.style.setProperty('--c', workspace.bg);
-  });
-}
-
-function buildWsSwatches() {
-  const custom = `<label class="ws-dot ws-custom" title="${esc(t('ws.custom'))}" aria-label="${esc(t('ws.custom'))}"><input type="color" data-ws-custom value="${workspace.custom}"></label>`;
-  const presets = WS_PRESETS.map(([hex, key]) =>
-    `<button class="ws-dot" data-ws="${hex}" style="--c:${hex}" title="${esc(t(key))}" aria-label="${esc(t(key))}"></button>`).join('') + custom;
-  document.querySelectorAll('[data-ws-swatches]').forEach((host) => {
-    const colorOnly = host.dataset.wsSwatches === 'color';
-    host.innerHTML = colorOnly ? custom : presets;
-    host.classList.toggle('color-only', colorOnly);
-  });
-  document.querySelectorAll('[data-ws]').forEach((b) => {
-    b.addEventListener('click', () => setWorkspaceBg(b.dataset.ws));
-  });
-  document.querySelectorAll('[data-ws-custom]').forEach((inp) => {
-    inp.addEventListener('input', () => {
-      workspace.custom = inp.value;
-      setWorkspaceBg(inp.value, { remember: true });
-    });
-  });
-  applyWorkspaceBg();
-}
-
-function setWorkspaceBg(hex, { remember = false, quiet = true } = {}) {
-  if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
-  workspace.bg = hex.toLowerCase();
-  if (remember) workspace.custom = workspace.bg;
-  wsChosen = true;
-  try { localStorage.setItem(WS_KEY, JSON.stringify(workspace)); } catch { /* private mode */ }
-  applyWorkspaceBg();
-  if (!quiet) {
-    const named = WS_PRESETS.find(([h]) => h === workspace.bg);
-    toast(t('ws.cycle', { name: named ? t(named[1]) : workspace.bg.toUpperCase() }));
-  }
-}
-
-function cycleWorkspaceBg() {
-  const idx = WS_PRESETS.findIndex(([h]) => h === workspace.bg);
-  const next = WS_PRESETS[(idx + 1) % WS_PRESETS.length][0];
-  setWorkspaceBg(next, { quiet: false });
-}
-
 function normalizeEdit(raw = {}) {
   const e = newEdit();
   for (const k of NUMERIC_KEYS) if (Number.isFinite(raw[k])) e[k] = raw[k];
@@ -1014,6 +935,7 @@ function toGL(edit) {
 const readyCount = () => photos.filter((p) => p.preview).length;
 
 function updateStatus() {
+  if (!els.status) return;
   els.status.textContent = t('status.previews', { n: readyCount(), total: photos.length });
 }
 
@@ -1505,7 +1427,14 @@ function loadCullState() {
     }
   }
   if (!cull.stages.length) cull.stages = [new Set()];
-  while (cull.round > 0 && poolAt(cull.round).length === 0) cull.round -= 1;
+  // Rounds are no longer a user-facing concept: keep every earlier pick in the
+  // single selection set so nothing disappears when an older workspace loads.
+  if (cull.stages.length > 1) {
+    const allPicks = new Set();
+    for (const set of cull.stages) for (const id of set) allPicks.add(id);
+    cull.stages = [allPicks];
+  }
+  cull.round = 0;
   resort();
 }
 
@@ -1621,10 +1550,7 @@ function sharpBadge(p, list) {
 
 /* ------------------------------------------------------------ cull render */
 function renderStages() {
-  els.stages.innerHTML = cull.stages.map((st, k) => `
-    <button class="stg ${k === cull.round ? 'on' : ''}" data-stage="${k}" title="${t('round.pill', { n: k + 1 })}">
-      ${t('round.pill', { n: k + 1 })} <small>· ${st.size} / ${poolAt(k).length}</small>
-    </button>`).join('');
+  if (els.stages) els.stages.innerHTML = '';
 }
 
 function updateToolbar() {
@@ -1636,7 +1562,7 @@ function updateToolbar() {
   els.pinBox.hidden = cull.pin.length === 0;
   els.pinText.textContent = t('bar.pinText', { n: cull.pin.length });
   els.pin.disabled = cull.pin.length < 2;
-  els.next.disabled = stageSet(cull.round).size === 0;
+  els.pin.title = t('bar.pinTitle');
   const list = currentList();
   els.deleteBtn.disabled = !list.length;
   const rej = poolAt(cull.round).filter((p) => cull.rejects.has(p.id)).length;
@@ -1680,10 +1606,8 @@ function renderGrid() {
     const prevG = i > 0 ? list[i - 1].g : -1;
     const nextG = i < list.length - 1 ? list[i + 1].g : -1;
     const grouped = cull.sort === 'time' && (p.g === prevG || p.g === nextG);
-    const stars = rating(p.id);
     const lbl = cull.labels[p.id] || '';
-    return `
-    <article class="card ${checked ? 'pk' : ''} ${rejected ? 'rj' : ''} ${i === cull.cursor ? 'cur' : ''} ${pinIdx >= 0 ? 'pinned' : ''}"
+    return `<article class="card ${checked ? 'pk' : ''} ${rejected ? 'rj' : ''} ${i === cull.cursor ? 'cur' : ''} ${pinIdx >= 0 ? 'pinned' : ''}"
       data-id="${p.id}" data-i="${i}" tabindex="0">
       <div class="shot">
         <img src="${p.thumb}" alt="${esc(p.title)}" loading="lazy" decoding="async">
@@ -1697,7 +1621,7 @@ function renderGrid() {
         ${sb ? `<span class="shp ${sb}">${t(sb === 'best' ? 'sharp.best' : 'sharp.soft')}</span>` : ''}
       </div>
       <div class="card-info">
-        <div class="card-name">${lbl ? `<span class="clr-dot" style="--c:${labelHex(lbl)}" title="${esc(labelName(lbl))}"></span>` : ''}<span>${esc(p.title)}</span>${stars > 1 ? `<span class="rounds">R${stars}</span>` : ''}<span class="idx">${i + 1}</span></div>
+        <div class="card-name">${lbl ? `<span class="clr-dot" style="--c:${labelHex(lbl)}" title="${esc(labelName(lbl))}"></span>` : ''}<span>${esc(p.title)}</span><span class="idx">${i + 1}</span></div>
         <div class="card-meta">${cardMeta(p)}</div>
       </div>
     </article>`;
@@ -1948,50 +1872,6 @@ function undoLast() {
   toast(t('undo.done'), 1100);
 }
 
-function goStage(k) {
-  if (k < 0 || k >= cull.stages.length) return;
-  cull.round = k;
-  cull.cursor = 0;
-  cull.show = 'all';
-  els.show.value = 'all';
-  persistCull();
-  renderStages();
-  updateToolbar();
-  if (cull.view === 'viewer') renderViewer();
-  else renderGrid();
-}
-
-function nextStage() {
-  if (!stageSet(cull.round).size) {
-    toast(t('toast.checkFirst'));
-    return;
-  }
-  if (cull.round === cull.stages.length - 1) cull.stages.push(new Set());
-  cull.round += 1;
-  cull.cursor = 0;
-  cull.show = 'all';
-  els.show.value = 'all';
-  persistCull();
-  renderStages();
-  updateToolbar();
-  if (cull.view === 'viewer') renderViewer();
-  else renderGrid();
-  toast(t('toast.round', { n: cull.round + 1, count: poolAt(cull.round).length }));
-}
-
-function prevStage() {
-  if (cull.round === 0) return;
-  cull.round -= 1;
-  cull.cursor = 0;
-  cull.show = 'all';
-  els.show.value = 'all';
-  persistCull();
-  renderStages();
-  updateToolbar();
-  if (cull.view === 'viewer') renderViewer();
-  else renderGrid();
-}
-
 function cycleShow() {
   const order = ['all', 'picked', 'rejected', 'unmarked'];
   cull.show = order[(order.indexOf(cull.show) + 1) % order.length];
@@ -2124,8 +2004,8 @@ function renderViewer() {
   const first = idx[0];
   const last = idx[idx.length - 1];
   els.vInfo.textContent = cull.pinMode
-    ? `${t('round.pill', { n: cull.round + 1 })} · ${t('viewer.pinned')}: ${idx.map((i) => i + 1).join(', ')}`
-    : `${t('round.pill', { n: cull.round + 1 })} · ${first + 1}${cnt > 1 ? `~${last + 1}` : ''} / ${list.length}${cull.group ? ` · ${t('viewer.group')}` : ''}`;
+    ? `${t('viewer.selected')}: ${idx.map((i) => i + 1).join(', ')}`
+    : `${first + 1}${cnt > 1 ? `~${last + 1}` : ''} / ${list.length}${cull.group ? ` · ${t('viewer.group')}` : ''}`;
   els.viewer.querySelectorAll('[data-n]').forEach((b) => {
     b.classList.toggle('on', !cull.group && !cull.pinMode && +b.dataset.n === cull.n);
   });
@@ -2310,14 +2190,13 @@ function openHelp() {
   openModal(`<h3>${t('help.title')}</h3>
     <table class="keys">${SHORTCUTS.map(([k, key]) =>
       `<tr><td>${k.split(' ').map((x) => (x === '+' ? '+' : `<kbd>${x}</kbd>`)).join(' ')}</td><td>${t(key)}</td></tr>`).join('')}</table>
-    <p class="mnote">${t('help.rounds')}</p>
     <p class="mnote">${t('help.note')}</p>
     <div class="mrow right"><button class="tbtn" id="m-close">${t('help.close')}</button></div>`);
   $('#m-close').onclick = closeModal;
 }
 
-function picksFor(round) {
-  return sorted.filter((p) => cull.stages[round]?.has(p.id));
+function picksFor() {
+  return sorted.filter((p) => cull.stages.some((s) => s?.has(p.id)));
 }
 
 function baseFileName(p) {
@@ -2368,11 +2247,8 @@ async function writeFile(dir, name, blob) {
 
 function openSave() {
   if (!photos.length) return;
-  const opts = cull.stages.map((s, k) =>
-    `<option value="${k}" ${k === cull.round ? 'selected' : ''}>${t('save.roundPicks', { n: k + 1, count: s.size })}</option>`).join('');
   const canFs = typeof window.showDirectoryPicker === 'function';
   openModal(`<h3>${t('save.title')}</h3>
-    <div class="mrow"><label>${t('save.round')}</label><select id="s-round">${opts}</select></div>
     <div class="mrow"><label>${t('save.format')}</label><select id="s-format">
       <option value="jpeg">${t('save.fmt.jpeg')}</option>
       <option value="raw">${t('save.fmt.raw')}</option>
@@ -2392,9 +2268,8 @@ function openSave() {
     <p class="mnote" id="s-msg"></p>
     <div class="mrow right"><button class="tbtn" id="s-close">${t('save.close')}</button></div>`);
   const msg = $('#s-msg');
-  const roundSel = $('#s-round');
   const fmtSel = $('#s-format');
-  const pickList = () => picksFor(+roundSel.value);
+  const pickList = () => picksFor();
 
   $('#s-close').onclick = closeModal;
   fmtSel.addEventListener('change', () => {
@@ -2405,7 +2280,7 @@ function openSave() {
     const list = pickList();
     if (!list.length) { msg.textContent = t('save.none'); return; }
     const names = pickNames(list);
-    downloadBlob(new Blob([`${names.join('\r\n')}\r\n`], { type: 'text/plain' }), `round${+roundSel.value + 1}_picks.txt`);
+    downloadBlob(new Blob([`${names.join('\r\n')}\r\n`], { type: 'text/plain' }), 'joy_picks.txt');
     msg.textContent = `${names.length} × .txt`;
     toast(t('toast.list'));
   };
@@ -2655,7 +2530,7 @@ function renderCollection() {
   if (libCollection === 'trash') { renderTrashView(); return; }
   const list = collectionList();
   const titles = { all: 'nav.all', recent: 'nav.recent', edited: 'nav.edited' };
-  els.libIntro.innerHTML = `<h2>${esc(t(titles[libCollection] || 'nav.all'))}</h2><span class="usage">${esc(tN('lib.photosN', list.length))}</span>`;
+  els.libIntro.innerHTML = `<h2>${esc(t(titles[libCollection] || 'nav.all'))}</h2>`;
   if (!list.length) {
     if (lib.search) emptyCollection(true, '', t('lib.noMatch'));
     else if (libCollection === 'edited') emptyCollection(false, t('nav.editedEmpty'), t('nav.editedEmptyHint'));
@@ -2724,7 +2599,6 @@ function renderTrashView() {
     .filter((p) => !q || String(p.title || p.file || '').toLowerCase().includes(q))
     .sort((a, b) => (+trash[b.id]?.at || 0) - (+trash[a.id]?.at || 0));
   els.libIntro.innerHTML = `<h2>${esc(t('nav.trash'))}</h2>
-    <span class="usage">${esc(tN('lib.photosN', list.length))}</span>
     ${list.length ? `<button class="tbtn danger" id="lib-trash-empty">${esc(t('trash.empty'))}</button>` : ''}`;
   if (!list.length) {
     emptyCollection(false, t('trash.emptyTitle'), t('trash.emptyHint'));
@@ -3193,10 +3067,8 @@ function renderSelBar() {
 }
 
 function folderMeta(f) {
-  const count = lib.counts.get(f.id);
-  if (count == null) return '<span class="fperm">…</span>';
   const date = dateOf(f.addedAt);
-  return `<span>${esc(tN('lib.photosN', count))}${date ? ` · ${esc(date)}` : ''}</span>`;
+  return date ? `<span>${esc(date)}</span>` : '';
 }
 
 function folderCard(f) {
@@ -3225,16 +3097,15 @@ function renderRoot() {
     .sort(lib.sort === 'date'
       ? (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
       : (a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
-  const inFolders = Object.keys(libmap).length;
-  els.libIntro.innerHTML = `<h2>${esc(t('nav.all'))}</h2><span class="usage">${esc(tN('lib.folders', list.length))} · ${esc(tN('lib.photosN', lps.length))}${inFolders ? ` · ${esc(tN('lib.inFolders', inFolders))}` : ''}</span>`;
+  els.libIntro.innerHTML = `<h2>${esc(t('nav.all'))}</h2>`;
   const parts = [];
   if (lps.length) {
     const groups = groupPairs(lps);
-    parts.push(`<div class="lib-sec"><h3>${esc(t('lib.individualSection'))} <span>${lps.length}</span></h3><span class="lib-sec-hint">${esc(t('lib.individualHint'))}</span></div>`);
+    parts.push(`<div class="lib-sec"><h3>${esc(t('lib.individualSection'))}</h3><span class="lib-sec-hint">${esc(t('lib.individualHint'))}</span></div>`);
     for (const g of groups) parts.push(g.members.length > 1 ? pairCard(g) : loosePhotoCard(g.lead));
   }
   if (list.length) {
-    parts.push(`<div class="lib-sec"><h3>${esc(t('lib.foldersSection'))} <span>${list.length}</span></h3></div>`);
+    parts.push(`<div class="lib-sec"><h3>${esc(t('lib.foldersSection'))}</h3></div>`);
     for (const f of list) parts.push(folderCard(f));
   }
   if (!parts.length) {
@@ -3634,9 +3505,9 @@ function renderFolder() {
   renderCrumbs();
   const cur = lib.stack[lib.stack.length - 1];
   const q = lib.search;
-  const files = lib.files.filter((f) => !isHidden(f.name) && (!q || f.name.toLowerCase().includes(q)));
+  const files = rawModeList(lib.files.filter((f) => !isHidden(f.name) && (!q || f.name.toLowerCase().includes(q))));
   const subs = lib.subs.filter((s) => !q || s.name.toLowerCase().includes(q));
-  els.libIntro.innerHTML = `<h2>${esc(cur.name)}</h2><span class="usage">${esc(tN('lib.photosN', files.length))}</span>`;
+  els.libIntro.innerHTML = `<h2>${esc(cur.name)}</h2>`;
   const cards = [];
   for (const sub of subs) {
     cards.push(`<article class="fcard" data-sub="${esc(sub.name)}">
@@ -5118,9 +4989,6 @@ function cloudPrefsSnapshot() {
     theme: currentTheme(),
     name: wsNameStored(),
     lang: getLang(),
-    bg: workspace.bg,
-    custom: workspace.custom,
-    wsChosen,
   };
 }
 
@@ -5131,13 +4999,6 @@ function applyCloudPrefs(v) {
   if ((v.lang === 'fr' || v.lang === 'en') && v.lang !== getLang()) {
     setLang(v.lang);
     refreshLanguage();
-  }
-  if (v.wsChosen === true && /^#[0-9a-f]{6}$/i.test(v.bg || '')) {
-    wsChosen = true;
-    workspace.bg = v.bg;
-    if (/^#[0-9a-f]{6}$/i.test(v.custom || '')) workspace.custom = v.custom;
-    try { localStorage.setItem(WS_KEY, JSON.stringify(workspace)); } catch { /* private mode */ }
-    applyWorkspaceBg();
   }
 }
 
@@ -6094,14 +5955,14 @@ function drawCurve() {
   }
 }
 
-function buildCurveGroup() {
+function buildCurveGroup(host = els.panelScroll) {
   const g = makePanelGroup('curve', t('panel.groups.curve'),
     `<button class="mini grp-act" id="curve-reset">${t('curve.reset')}</button>`);
   g.body.innerHTML = `<div class="curve-tabs">${CURVE_CHANNELS.map((ch) =>
       `<button class="curve-tab${ch === curveChannel ? ' on' : ''}" data-ch="${ch}">${ch === 'rgb' ? 'RGB' : ch.toUpperCase()}</button>`).join('')}</div>
     <div class="curve-wrap"><canvas class="curve-cv" id="curve-cv"></canvas></div>
     <div class="tiny-note">${t('curve.hint')}</div>`;
-  els.panelScroll.append(g.el);
+  host.append(g.el);
   curveCv = g.body.querySelector('.curve-cv');
   curveTabs = [...g.body.querySelectorAll('.curve-tab')];
   const cv = curveCv;
@@ -6237,12 +6098,13 @@ function syncGrade() {
   });
 }
 
-function buildMixer() {
+function buildMixer(host = els.panelScroll) {
   const { el, body } = makePanelGroup('mixer', t('panel.groups.mixer'));
+  el.classList.add('subgroup');
   body.innerHTML = `<div class="mix-chips">${HSL_KEYS.map((k) =>
       `<button class="mix-chip ${k === state.activeMix ? 'on' : ''}" data-mix="${k}" style="--sw:${MIX_SWATCH[k]}"><i></i>${t(`mix.${k}`)}</button>`).join('')}</div>
     <div class="tiny-note">${t('mix.hint')}</div>`;
-  els.panelScroll.append(el);
+  host.append(el);
 
   body.querySelectorAll('.mix-chip').forEach((chip) => {
     chip.addEventListener('click', () => {
@@ -6484,15 +6346,23 @@ function buildPanel() {
     openPresetMenu(row.dataset.id, row.querySelector('.pmore'));
   });
 
-  let group = null;
-  let groupBody = null;
-  for (const spec of SLIDERS) {
-    if (spec.group !== group) {
-      group = spec.group;
-      const g = makePanelGroup(group, t(`panel.groups.${group}`));
-      groupBody = g.body;
+  const hosts = {};
+  const panelFor = (key) => {
+    if (!hosts[key]) {
+      const g = makePanelGroup(key, t(`panel.groups.${key}`));
       els.panelScroll.append(g.el);
+      hosts[key] = g.body;
     }
+    return hosts[key];
+  };
+  panelFor('light');
+  const colorBody = panelFor('color');
+  buildCurveGroup();
+  buildGrading();
+  panelFor('effects');
+
+  for (const spec of SLIDERS) {
+    const host = panelFor(spec.group);
     const el = createSlider({
       ...spec,
       label: t(`slider.${spec.key}`),
@@ -6507,7 +6377,7 @@ function buildPanel() {
       },
     });
     sliderEls.set(spec.key, el);
-    groupBody.append(el);
+    host.append(el);
 
     if (spec.key === 'saturation') {
       const label = document.createElement('label');
@@ -6521,13 +6391,10 @@ function buildPanel() {
         saveSoon();
         scheduleHistory(state.current, 'slider.bw');
       });
-      groupBody.append(label);
+      host.append(label);
     }
-
-    if (spec.key === 'blacks') buildCurveGroup();
   }
-  buildMixer();
-  buildGrading();
+  buildMixer(colorBody);
   syncMix();
   syncGrade();
   renderPresets();
@@ -6608,6 +6475,11 @@ async function enterEdit(id) {
   els.viewPresets.hidden = true;
   els.viewSettings.hidden = true;
   els.viewEdit.hidden = false;
+  const devEmpty = $('#dev-empty');
+  if (devEmpty) devEmpty.hidden = true;
+  const editor = els.viewEdit.querySelector('.editor');
+  if (editor) editor.hidden = false;
+  els.filmstrip.hidden = false;
   setTabs('edit');
   state.cropMode = false;
   state.compare = false;
@@ -6649,6 +6521,26 @@ async function enterEdit(id) {
     console.error('Develop render failed', err);
     openRenderIssue(err);
   }
+}
+
+function showDevelopEmpty() {
+  state.preview = null;
+  state.view = 'edit';
+  if (cull.cine) setCine(false);
+  els.viewer.hidden = true;
+  els.viewCull.hidden = true;
+  els.viewLibrary.hidden = true;
+  els.viewHome.hidden = true;
+  els.viewPresets.hidden = true;
+  els.viewSettings.hidden = true;
+  els.viewEdit.hidden = false;
+  const editor = els.viewEdit.querySelector('.editor');
+  if (editor) editor.hidden = true;
+  els.filmstrip.hidden = true;
+  const devEmpty = $('#dev-empty');
+  if (devEmpty) devEmpty.hidden = false;
+  setTabs('edit');
+  document.title = t('title.edit');
 }
 
 function previewIssueDetail(p, err) {
@@ -7748,10 +7640,6 @@ function setupImportInputs() {
 
 function refreshLanguage() {
   applyI18n(document);
-  buildWsSwatches();
-  els.lang.textContent = getLang().toUpperCase();
-  els.lang.title = t('lang.switch');
-  els.lang.setAttribute('aria-label', t('lang.switch'));
   buildPanel();
   renderStages();
   if (state.current) {
@@ -7787,21 +7675,6 @@ function refreshLanguage() {
 
 /* ----------------------------------------------------------------- events */
 function bindEvents() {
-  els.stages.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-stage]');
-    if (!b) return;
-    const k = +b.dataset.stage;
-    if (state.view !== 'cull') {
-      cull.round = k;
-      cull.cursor = 0;
-      cull.show = 'all';
-      persistCull();
-      location.hash = '#/cull';
-      return;
-    }
-    goStage(k);
-  });
-
   els.show.addEventListener('change', () => {
     cull.show = els.show.value;
     cull.cursor = 0;
@@ -7837,15 +7710,12 @@ function bindEvents() {
   els.group.addEventListener('click', () => openViewer(cull.n, true));
   els.pin.addEventListener('click', openPin);
   els.pinClear.addEventListener('click', clearPin);
-  els.next.addEventListener('click', nextStage);
   els.developBtn.addEventListener('click', () => {
     const list = currentList();
     const p = list[cull.cursor] || photoById(state.selected);
     if (p) openPhoto(p.id);
   });
 
-  els.save.addEventListener('click', openSave);
-  els.help.addEventListener('click', openHelp);
   els.addFiles.addEventListener('click', () => fileInput?.click());
   els.addFolder.addEventListener('click', () => {
     if (canUseFs()) importProjectFolder();
@@ -7853,11 +7723,6 @@ function bindEvents() {
   });
   els.finalizeBtn.addEventListener('click', openFinalize);
   els.deleteBtn.addEventListener('click', removeCurrentFromCull);
-  els.lang.addEventListener('click', () => {
-    setLang(getLang() === 'fr' ? 'en' : 'fr');
-    refreshLanguage();
-    toast(t('toast.lang'));
-  });
 
   els.libImport.addEventListener('click', importFolderToLibrary);
   els.libNew.addEventListener('click', createLibraryFolder);
@@ -7917,16 +7782,23 @@ function bindEvents() {
     if (cull.view === 'viewer' && cull.cine) setCine(false);
     else openCine();
   });
-  els.libPairing.checked = pairingOn;
-  els.libPairing.addEventListener('change', () => {
-    pairingOn = !!els.libPairing.checked;
-    savePairing();
-    if (!pairingOn && unpaired.size) {
-      unpaired.clear();
-      saveUnpaired();
+  const paintRawModes = () => {
+    for (const b of document.querySelectorAll('[data-rawmode]')) {
+      const on = b.dataset.rawmode === rawMode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
     }
-    renderLibrary();
-  });
+  };
+  paintRawModes();
+  for (const b of document.querySelectorAll('[data-rawmode]')) {
+    b.addEventListener('click', () => {
+      rawMode = RAW_MODES.includes(b.dataset.rawmode) ? b.dataset.rawmode : 'both';
+      saveRawMode();
+      paintRawModes();
+      closeBarMenus();
+      renderLibrary();
+    });
+  }
   els.libIntro.addEventListener('click', (e) => {
     if (e.target.closest('#lib-trash-empty')) openPurgeDialog(Object.keys(trash));
   });
@@ -8272,6 +8144,12 @@ function bindEvents() {
   }, true);
 
   document.addEventListener('keydown', (e) => {
+    if (!$('#pv-modal')?.hidden) {
+      if (e.key === 'Escape') { e.preventDefault(); closePresetPreview(); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); pvmStep(1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); pvmStep(-1); }
+      return;
+    }
     if (!els.ctxMenu.hidden) {
       if (e.key === 'Escape') closeCtxMenu();
       return;
@@ -8310,11 +8188,6 @@ function bindEvents() {
       return;
     }
     if (e.altKey) return;
-    if (e.shiftKey && (e.key === 'W' || e.key === 'w')) {
-      e.preventDefault();
-      cycleWorkspaceBg();
-      return;
-    }
     if (e.shiftKey && state.view === 'cull' && /^Digit[0-5]$/.test(e.code)) {
       const id = focusedId();
       if (id) {
@@ -8397,14 +8270,9 @@ function gridKey(e, list) {
     togglePin(list[cull.cursor].id);
   } else if (k === 'v' || k === 'V') {
     openPin();
-  } else if (k === 'n' || k === 'N') {
-    nextStage();
   } else if (k === 'Delete') {
     e.preventDefault();
     requestDeleteCurrent();
-  } else if (k === 'b' || k === 'B' || k === 'Backspace') {
-    e.preventDefault();
-    prevStage();
   } else if (k === 'f' || k === 'F') {
     cycleShow();
   } else if (k === 'Home') {
@@ -8462,14 +8330,9 @@ function viewerKey(e, list) {
     if (idx.length === 1) togglePin(list[idx[0]].id);
   } else if (k === 'v' || k === 'V') {
     openPin();
-  } else if (k === 'n' || k === 'N') {
-    nextStage();
   } else if (k === 'Delete') {
     e.preventDefault();
     requestDeleteCurrent();
-  } else if (k === 'b' || k === 'B' || k === 'Backspace') {
-    e.preventDefault();
-    prevStage();
   } else if (k === 'f' || k === 'F') {
     cycleShow();
   } else if (k === 'Home') {
@@ -8486,6 +8349,7 @@ function viewerKey(e, list) {
 /* ---------------------------------------------------------------- routing */
 function route() {
   const hash = location.hash || '#/home';
+  if (!$('#pv-modal')?.hidden && !hash.startsWith('#/presets')) closePresetPreview();
   if (hash.startsWith('#/home')) {
     els.viewer.hidden = true;
     showHome();
@@ -8537,6 +8401,9 @@ function route() {
       location.replace(`#/edit/${target}`);
       return;
     }
+    els.viewer.hidden = true;
+    showDevelopEmpty();
+    return;
   }
   els.viewer.hidden = true;
   showCull();
@@ -8554,7 +8421,6 @@ const WSNAME_KEY = 'joy.wsname.v1';
 const OB_KEY = 'joy.onboard.v1';
 const THEMES = ['atelier', 'studio', 'darkroom'];
 const THEME_COLORS = { atelier: '#F4F0E8', studio: '#0b0c0e', darkroom: '#121110' };
-const THEME_STAGE = { atelier: '#E6DFD2', studio: '#202020', darkroom: '#0d0c0b' };
 
 const currentTheme = () => (THEMES.includes(document.documentElement.dataset.theme)
   ? document.documentElement.dataset.theme : 'atelier');
@@ -8572,10 +8438,6 @@ function applyTheme(name, { persist = true } = {}) {
   if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
   if (persist) { try { localStorage.setItem(THEME_KEY, JSON.stringify(theme)); } catch { /* private mode */ } }
   if (persist) cloud?.scheduleSync();
-  if (!wsChosen) {
-    workspace.bg = THEME_STAGE[theme];
-    applyWorkspaceBg();
-  }
   for (const c of document.querySelectorAll('[data-theme-choice]')) {
     c.classList.toggle('on', c.dataset.themeChoice === theme);
     c.setAttribute('aria-pressed', String(c.dataset.themeChoice === theme));
@@ -8602,7 +8464,6 @@ function setWsName(name, { persist = false } = {}) {
     try { clean ? localStorage.setItem(WSNAME_KEY, clean) : localStorage.removeItem(WSNAME_KEY); } catch { /* ignore */ }
     cloud?.scheduleSync();
   }
-  if (els.wsName) els.wsName.textContent = clean || t('side.defaultName');
   if (state.view === 'home') renderHome();
   return clean;
 }
@@ -8686,17 +8547,12 @@ function homeActivity() {
 
 function renderHome() {
   if (!els.homeWrap) return;
-  const ws = wsNameStored();
   const folders = [...lib.folders].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 4);
   const recent = [...photos].sort((a, b) => addedOf(b) - addedOf(a)).slice(0, 6);
   const activity = homeActivity();
-  const edited = Object.keys(edits).filter((id) => photoById(id)).length;
-  const target = state.current || photos[0]?.id || null;
   const hasContent = photos.length > 0 || lib.folders.length > 0;
 
-  const stat = (n, label) => `<div class="home-stat"><b>${n.toLocaleString(getLang() === 'fr' ? 'fr-FR' : 'en-GB')}</b><span>${esc(label)}</span></div>`;
-
-  const qa = (act, icon, label, hint, disabled = false) => `<button type="button" class="qa" data-act="${act}"${disabled ? ' disabled' : ''}>
+  const qa = (act, icon, label, hint) => `<button type="button" class="qa" data-act="${act}">
       ${icon}
       <span>${esc(label)}</span>
       <small>${esc(hint)}</small>
@@ -8719,7 +8575,6 @@ function renderHome() {
 
   const emptyBlock = !hasContent ? `<div class="home-empty">
       <div class="home-empty-copy">
-        <p class="home-kicker">${esc(t('home.emptyKicker'))}</p>
         <h2>${esc(t('home.emptyTitle'))}</h2>
         <p>${esc(t('home.emptyLead'))}</p>
         <div class="home-empty-actions">
@@ -8749,14 +8604,15 @@ function renderHome() {
   els.homeWrap.innerHTML = `<div class="home-inner">
     <div class="home-hero">
       <div class="home-greet">
-        <p class="home-kicker">${esc(ws || t('side.defaultName'))}</p>
-        <h1>${esc(greeting())}${ws ? `, ${esc(ws)}` : ''}.</h1>
+        <h1>${esc(greeting())}.</h1>
         <p>${esc(t('home.ready'))}</p>
       </div>
-      <div class="home-stats">
-        ${stat(photos.length, t('home.statPhotos'))}
-        ${stat(lib.folders.length, t('home.statFolders'))}
-        ${stat(edited, t('home.statEdited'))}
+      <div class="home-tools" role="group" aria-label="${esc(t('home.quickSettings'))}">
+        <button type="button" class="home-tool" data-act="cycle-theme" title="${esc(t('home.appearanceHint'))}">
+          <span class="home-tool-dot" aria-hidden="true"></span>${esc(t(`theme.${currentTheme()}`))}
+        </button>
+        <button type="button" class="home-tool" data-act="language" title="${esc(t('lang.switch'))}">${getLang().toUpperCase()}</button>
+        <button type="button" class="home-tool" data-act="help" title="${esc(t('help.title'))}" aria-label="${esc(t('help.title'))}">?</button>
       </div>
     </div>
     <section class="home-sec">
@@ -8765,12 +8621,11 @@ function renderHome() {
         ${qa('import-files', QA_ICONS.import, t('home.importPhotos'), t('home.importPhotosHint'))}
         ${qa('import-folder', QA_ICONS.folder, t('home.importFolder'), t('home.importFolderHint'))}
         ${qa('open-library', QA_ICONS.library, t('home.openLibrary'), t('home.openLibraryHint'))}
-        ${qa('start-cull', QA_ICONS.cull, t('home.startCull'), t('home.startCullHint'), !photos.length)}
-        ${qa('continue-edit', QA_ICONS.edit, t('home.continueEdit'), t('home.continueEditHint'), !target)}
+        ${qa('start-cull', QA_ICONS.cull, t('home.startCull'), t('home.startCullHint'))}
+        ${qa('continue-edit', QA_ICONS.edit, t('home.continueEdit'), t('home.continueEditHint'))}
       </div>
     </section>
     ${contentBlock}
-    <p class="home-foot">${QA_ICONS.lock}${esc(t('home.localFoot'))}</p>
   </div>`;
 
   for (const f of folders) {
@@ -8830,10 +8685,25 @@ function homeAct(act, el) {
       break;
     case 'continue-edit': {
       const target = state.current || photos[0]?.id;
-      if (target) location.hash = `#/edit/${target}`;
-      else toast(t('home.noPhotos'));
+      location.hash = target ? `#/edit/${target}` : '#/edit';
       break;
     }
+    case 'cycle-theme': {
+      const next = THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length];
+      applyTheme(next);
+      renderHome();
+      toast(t('theme.cycleToast', { name: t(`theme.${next}`) }));
+      break;
+    }
+    case 'language':
+      setLang(getLang() === 'fr' ? 'en' : 'fr');
+      refreshLanguage();
+      renderHome();
+      toast(t('toast.lang'));
+      break;
+    case 'help':
+      openHelp();
+      break;
     case 'open-project':
       openProjectFromHome(el.dataset.pid);
       break;
@@ -8872,10 +8742,9 @@ const pvState = { cat: 'all', scene: 'auto' };
 let pvToken = 0;
 let pvTarget = null;
 
-function pvSceneFor(p) {
-  if (pvState.scene === 'user') return p?.preview ? 'user' : 'portrait';
+function pvSceneFor() {
   if (PV_SAMPLES.some((s) => s.id === pvState.scene)) return pvState.scene;
-  return p?.preview ? 'user' : 'portrait';
+  return PV_SAMPLES[0].id;
 }
 
 function pvSample(id) {
@@ -8907,18 +8776,14 @@ function pvFiltered() {
   return list.sort((a, b) => a.name.localeCompare(b.name, getLang() === 'fr' ? 'fr' : 'en', { numeric: true }));
 }
 
-function renderPvScenes(p, scene) {
+function renderPvScenes(_p, scene) {
   if (!els.pvScenes) return;
-  const userChip = p ? `<button type="button" class="pv-scene${scene === 'user' ? ' on' : ''}" data-scene="user" title="${esc(t('pv.yourPhoto'))}">
-      <span class="pv-scene-ph">${p.thumb ? `<img src="${esc(p.thumb)}" alt="">` : ''}</span>
-      <span>${esc(t('pv.yourPhoto'))}</span>
-    </button>` : '';
   const sampleChips = PV_SAMPLES.map((s) => `<button type="button" class="pv-scene sample${scene === s.id ? ' on' : ''}" data-scene="${s.id}" title="${esc(t(s.label))} — ${esc(t('pv.sampleBadge'))}" aria-label="${esc(t(s.label))} — ${esc(t('pv.sampleBadge'))}">
       <span class="pv-scene-ph"><img src="${esc(s.file)}" alt="" loading="lazy"></span>
       <span>${esc(t(s.label))}</span>
     </button>`).join('');
-  els.pvScenes.innerHTML = userChip + sampleChips;
-  if (els.pvNote) els.pvNote.textContent = scene === 'user' ? '' : t('pv.sampleNote');
+  els.pvScenes.innerHTML = sampleChips;
+  if (els.pvNote) els.pvNote.textContent = t('pv.sampleNote');
 }
 
 function renderPresetsView() {
@@ -8927,7 +8792,6 @@ function renderPresetsView() {
   const p = pvTarget ? photoById(pvTarget) : null;
   const scene = pvSceneFor(p);
   renderPvScenes(p, scene);
-  els.pvDevelop.disabled = !p;
   els.pvCats.innerHTML = pvChips().map(([id, label]) => `<button type="button" class="pv-cat${pvState.cat === id ? ' on' : ''}" data-pvcat="${esc(id)}">${esc(label)}</button>`).join('');
   const list = pvFiltered();
   if (!list.length) {
@@ -8946,11 +8810,10 @@ function renderPresetsView() {
 
 async function paintPresetThumbs() {
   const token = ++pvToken;
-  const p = pvTarget ? photoById(pvTarget) : null;
-  const scene = pvSceneFor(p);
+  const scene = pvSceneFor();
   let img;
   try {
-    img = scene === 'user' ? await loadImage(p.preview) : await loadImage(pvSample(scene).file);
+    img = await loadImage(pvSample(scene).file);
   } catch { return; }
   if (token !== pvToken) return;
   for (const card of [...els.pvGrid.querySelectorAll('.preset-card')]) {
@@ -8982,6 +8845,87 @@ function applyPresetTo(id, presetId) {
   saveSoon();
   toast(t('toast.filter', { name: preset.name }));
   renderPresetsView();
+}
+
+/* Isolated preset preview: always rendered on a bundled sample and never
+   written to the open photo, its history or saved state. */
+let pvmPid = null;
+let pvmToken = 0;
+
+function openPresetPreview(pid) {
+  if (!presetById(pid)) return;
+  pvmPid = pid;
+  const modal = $('#pv-modal');
+  if (modal) modal.hidden = false;
+  document.body.classList.add('pvm-open');
+  renderPresetPreview();
+}
+
+function closePresetPreview() {
+  const modal = $('#pv-modal');
+  if (modal) modal.hidden = true;
+  document.body.classList.remove('pvm-open');
+}
+
+function pvmStep(dir) {
+  const list = pvFiltered();
+  if (!list.length) return;
+  let i = list.findIndex((p) => p.id === pvmPid);
+  if (i < 0) i = 0;
+  pvmPid = list[(i + dir + list.length) % list.length].id;
+  renderPresetPreview();
+}
+
+async function renderPresetPreview() {
+  const modal = $('#pv-modal');
+  if (!modal || modal.hidden) return;
+  const list = pvFiltered();
+  if (!list.length) { closePresetPreview(); return; }
+  if (!list.some((p) => p.id === pvmPid)) pvmPid = list[0].id;
+  const preset = presetById(pvmPid);
+  const idx = list.findIndex((p) => p.id === pvmPid);
+  const sample = pvSample(pvSceneFor(null));
+  const token = ++pvmToken;
+
+  $('#pvm-name').textContent = preset.name;
+  $('#pvm-source').textContent = `${t(PP_SRC_LABEL[preset.source] || 'pp.builtin')} · ${t('pv.sampleOnly')}`;
+  $('#pvm-count').textContent = t('pv.position', { n: idx + 1, total: list.length });
+  $('#pvm-scenes').innerHTML = PV_SAMPLES.map((s) => `<button type="button" class="pvm-scene${pvSceneFor(null) === s.id ? ' on' : ''}" data-pvm-scene="${s.id}" title="${esc(t(s.label))}">
+      <img src="${esc(s.file)}" alt="" loading="lazy"><span>${esc(t(s.label))}</span>
+    </button>`).join('');
+  $('#pvm-cats').innerHTML = pvChips().map(([id, label]) => `<button type="button" class="pvm-cat${pvState.cat === id ? ' on' : ''}" data-pvm-cat="${esc(id)}">${esc(label)}</button>`).join('');
+  const applyBtn = $('#pvm-apply');
+  const target = state.current || state.selected || photos[0]?.id;
+  applyBtn.disabled = !target;
+  applyBtn.title = target ? t('pv.applyHint') : t('pv.needPhoto');
+
+  let img;
+  try { img = await loadImage(sample.file); } catch { return; }
+  if (token !== pvmToken) return;
+  const ar = (img.width || 3) / (img.height || 2);
+  const W = ar >= 1 ? 900 : Math.round(900 * ar);
+  const H = ar >= 1 ? Math.round(900 / ar) : 900;
+  const cvB = $('#pvm-before');
+  const cvA = $('#pvm-after');
+  cvB.width = W; cvB.height = H;
+  cvA.width = W; cvA.height = H;
+  const cx = cvB.getContext('2d');
+  cx.drawImage(img, 0, 0, W, H);
+  const adj = normalizeEdit({});
+  applyPresetValues(adj, preset.adj, 100, { skipCrop: true });
+  try {
+    const rendered = renderToCompat(img, toGL(adj), W, H);
+    const ax = cvA.getContext('2d');
+    ax.drawImage(rendered, 0, 0, W, H);
+  } catch {
+    const ax = cvA.getContext('2d');
+    ax.drawImage(img, 0, 0, W, H);
+  }
+  for (const cv of [cvB, cvA]) {
+    cv.style.aspectRatio = `${W} / ${H}`;
+    cv.style.width = '100%';
+    cv.style.height = 'auto';
+  }
 }
 
 function showPresetsView() {
@@ -9047,7 +8991,6 @@ function renderSettingsPane() {
         <p class="set-lead">${esc(t('settings.appearanceNote'))}</p>
         <div class="set-themes" id="set-themes">${themeCardHTML(currentTheme())}</div>
       </div>
-      <div class="set-note">${QA_ICONS.photo}<span>${esc(t('settings.canvasNote'))}</span></div>
       ${back}`,
     workspace: `
       <div class="set-group">
@@ -9071,10 +9014,6 @@ function renderSettingsPane() {
       <div class="set-group">
         <h4>${esc(t('settings.import'))}</h4>
         <p class="set-lead">${esc(t('settings.importNote'))}</p>
-        <div class="set-row">
-          <span class="set-lbl"><b>${esc(t('settings.pairingTitle'))}</b><span>${esc(t('settings.pairingHint'))}</span></span>
-          <label class="pair-toggle"><input type="checkbox" id="set-pairing" ${pairingOn ? 'checked' : ''}><span>${esc(t('nav.pairing'))}</span></label>
-        </div>
         <div class="set-actions">
           <button class="tbtn" id="set-import-files">${esc(t('lib.importPhotos'))}</button>
           <button class="tbtn primary" id="set-import-folder">${esc(t('lib.import'))}</button>
@@ -9131,12 +9070,6 @@ function bindSettingsPane() {
     renderSettingsPane();
   });
   scoped('set-replay')?.addEventListener('click', () => openOnboarding('welcome'));
-  scoped('set-pairing')?.addEventListener('change', (e) => {
-    pairingOn = !!e.target.checked;
-    savePairing();
-    if (!pairingOn && unpaired.size) { unpaired.clear(); saveUnpaired(); }
-    if (els.libPairing) els.libPairing.checked = pairingOn;
-  });
   scoped('set-import-files')?.addEventListener('click', () => els.libImportPhotos.click());
   scoped('set-import-folder')?.addEventListener('click', () => els.libImport.click());
   scoped('set-open-save')?.addEventListener('click', () => {
@@ -9438,7 +9371,6 @@ function finishOnboarding({ go = true } = {}) {
 function bindShell() {
   if (els.btnSide) els.btnSide.addEventListener('click', () => setSidebar(!els.side.classList.contains('collapsed'), { persist: true }));
   for (const b of [els.btnSettings, els.mSettings]) b?.addEventListener('click', () => openSettings('appearance'));
-  els.sideWs?.addEventListener('click', () => openSettings('workspace'));
   for (const link of document.querySelectorAll('[data-tab="library"], [data-mtab="library"]')) {
     link.addEventListener('click', () => {
       if (state.view === 'library' && lib.stack.length) setLibCollection('all');
@@ -9453,6 +9385,12 @@ function bindShell() {
     const a = e.target.closest('[data-act]');
     if (!a || a.disabled) return;
     homeAct(a.dataset.act, a);
+  });
+
+  $('#dev-empty')?.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-dev-import]')) return;
+    location.hash = '#/library';
+    setTimeout(() => els.libImportPhotos?.click(), 90);
   });
 
   els.pvCats?.addEventListener('click', (e) => {
@@ -9470,12 +9408,32 @@ function bindShell() {
   els.pvGrid?.addEventListener('click', (e) => {
     const card = e.target.closest('.preset-card');
     if (!card) return;
-    if (!pvTarget) { toast(t('pv.needPhoto'), 3200); return; }
-    applyPresetTo(pvTarget, card.dataset.pid);
+    openPresetPreview(card.dataset.pid);
   });
-  els.pvDevelop?.addEventListener('click', () => {
-    if (pvTarget) location.hash = `#/edit/${pvTarget}`;
-    else toast(t('home.noPhotos'));
+  $('#pvm-close')?.addEventListener('click', closePresetPreview);
+  $('#pvm-close-2')?.addEventListener('click', closePresetPreview);
+  $('#pvm-prev')?.addEventListener('click', () => pvmStep(-1));
+  $('#pvm-next')?.addEventListener('click', () => pvmStep(1));
+  $('#pvm-apply')?.addEventListener('click', () => {
+    const target = state.current || state.selected || photos[0]?.id;
+    if (!target) { toast(t('pv.needPhoto')); return; }
+    applyPresetTo(target, pvmPid);
+  });
+  $('#pv-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'pv-modal') closePresetPreview();
+    const scene = e.target.closest('[data-pvm-scene]');
+    if (scene) {
+      pvState.scene = scene.dataset.pvmScene;
+      renderPresetsView();
+      renderPresetPreview();
+      return;
+    }
+    const cat = e.target.closest('[data-pvm-cat]');
+    if (cat) {
+      pvState.cat = cat.dataset.pvmCat;
+      renderPresetsView();
+      renderPresetPreview();
+    }
   });
 
   els.obStart?.addEventListener('click', () => obStep('name'));
@@ -9506,9 +9464,6 @@ async function init() {
   setWsName(wsNameStored());
   try { setSidebar(localStorage.getItem(SIDEBAR_KEY) === '1'); } catch { /* ignore */ }
   bindShell();
-  buildWsSwatches();
-  els.lang.textContent = getLang().toUpperCase();
-  els.lang.title = t('lang.switch');
   // The Library starts empty on every browser profile; only photos the user
   // imports into this browser's IndexedDB are shown.
   try {

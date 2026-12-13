@@ -119,7 +119,7 @@ await wait(700);
 // ---------------------------------------------------------- 2. home landing
 const home1 = await ev(`({ obHidden: document.getElementById('onboard').hidden, homeShown: !document.getElementById('view-home').hidden, ws: document.getElementById('ws-name')?.textContent || '', kicker: document.querySelector('#home-wrap .home-kicker')?.textContent || '', h1: document.querySelector('#home-wrap h1')?.textContent || '', empty: !!document.querySelector('#home-wrap .home-empty'), qa: document.querySelectorAll('#home-wrap .qa:not([disabled])').length, proj: document.querySelectorAll('#home-wrap .proj-card').length, stats: [...document.querySelectorAll('.home-stat b')].map((b) => b.textContent) })`);
 ok('D8 finishing setup lands on the Home dashboard', home1.obHidden && home1.homeShown && home1.empty, JSON.stringify(home1));
-ok('D9 home shows the workspace name and a real empty state, no fake projects', home1.kicker === 'Atelier Test' && home1.h1.includes('Atelier Test') && home1.ws.includes('Atelier Test') && home1.proj === 0 && home1.stats.join(',') === '0,0,0', JSON.stringify(home1));
+ok('D9 home is a clean empty state without workspace-name clutter or fake projects', !home1.kicker && !home1.h1.includes('Atelier Test') && home1.proj === 0 && home1.stats.length === 0, JSON.stringify(home1));
 ok('D10 setup completion is stored', /"done"\s*:\s*true/.test(await LS('joy.onboard.v1') || '') && (await LS('joy.wsname.v1')) === 'Atelier Test');
 await shot('home_empty');
 
@@ -147,7 +147,7 @@ await shot('library_atelier_darkroom');
 await go('#/home', 'home');
 await wait(600);
 const home2 = await ev(`({ empty: !!document.querySelector('#home-wrap .home-empty'), stats: [...document.querySelectorAll('.home-stat b')].map((b) => b.textContent), strip: document.querySelectorAll('#home-wrap .hs-item').length, acts: document.querySelectorAll('#home-wrap .act-row').length })`);
-ok('D14 home reflects the real import (no fabricated content)', !home2.empty && +home2.stats[0] >= 2 && home2.strip >= 2 && home2.acts >= 2, JSON.stringify(home2));
+ok('D14 home reflects the real import without stat counters', !home2.empty && home2.stats.length === 0 && home2.strip >= 2 && home2.acts >= 2, JSON.stringify(home2));
 await shot('home_populated_darkroom');
 
 // ---------------------------------------------------------- 4. themes everywhere
@@ -172,11 +172,13 @@ for (const theme of ['atelier', 'studio', 'darkroom']) {
   await poll(`document.querySelector('#grid .card')`, 10000);
   const cu = await probe();
   ok(`D20.${theme} cull grid retints`, near(cu.grid, E.ws), JSON.stringify({ grid: cu.grid }));
-  await click('#btn-save');
+  await ev(`location.hash = '#/settings/export'`);
+  await poll(`document.getElementById('set-open-save')`, 8000);
+  await click('#set-open-save');
   await poll(`document.querySelector('#s-format')`, 8000);
   const mo = await probe();
   const exportOk = await ev(`({ fmt: !!document.getElementById('s-format'), round: !!document.getElementById('s-round'), close: !!document.getElementById('s-close') })`);
-  ok(`D21.${theme} dialogs retint and export opens`, near(mo.modal, E.panel) && exportOk.fmt && exportOk.round && exportOk.close, JSON.stringify({ modal: mo.modal, exportOk }));
+  ok(`D21.${theme} dialogs retint and export opens without a round selector`, near(mo.modal, E.panel) && exportOk.fmt && !exportOk.round && exportOk.close, JSON.stringify({ modal: mo.modal, exportOk }));
   await shot(`export_${theme}`);
   await click('#s-close');
   await go('#/home', 'home');
@@ -223,10 +225,11 @@ const presetInfo = await ev(`({ cards: document.querySelectorAll('#pv-grid .pres
 ok('D26 presets render real previews', presetInfo.cards >= 5 && presetInfo.canvases >= 1 && presetInfo.chips >= 4, JSON.stringify(presetInfo));
 ok('D27 preset meta keeps the name and source separated', presetInfo.metaSplit === 'flex', presetInfo.metaSplit);
 await shot('presets_atelier');
-await click('#pv-develop');
-await poll(`!document.getElementById('view-edit').hidden`, 15000);
-await wait(500);
-ok('D28 presets open in develop', (await ev(`location.hash`)).startsWith('#/edit/'));
+await click('#pv-grid .preset-card');
+await poll(`!document.getElementById('pv-modal').hidden`, 8000);
+ok('D28 preset click opens the isolated large preview', await ev(`document.getElementById('pvm-name').textContent.length > 0 && document.getElementById('pvm-before').width > 100`));
+await click('#pvm-close-2');
+await poll(`document.getElementById('pv-modal').hidden`, 8000);
 await go('#/cull', 'cull');
 await poll(`document.querySelector('#grid .card')`, 15000);
 await wait(700);
@@ -235,7 +238,7 @@ ok('D29 cull shows the photos without canvas swatches', cull1.cards >= 2 && cull
 await click('#grid .card .vbtn.pick');
 await wait(400);
 const picked = await ev(`({ pk: document.querySelector('#grid .card').classList.contains('pk'), stages: JSON.parse(localStorage.getItem('joy.cull.v3') || 'null')?.stages?.[0]?.length ?? -1 })`);
-ok('D30 picking a frame is stored in the cull round', picked.pk && picked.stages >= 1, JSON.stringify(picked));
+ok('D30 picking a frame is stored as a pick', picked.pk && picked.stages >= 1, JSON.stringify(picked));
 await shot('cull_atelier');
 
 // ---------------------------------------------------------- 7. shell + routes
@@ -262,11 +265,11 @@ ok('D33 collapsed state survives reload and can be undone', col2 === true && (aw
 await shot('home_atelier_collapsed_then_open');
 await click('#btn-settings');
 await poll(`document.querySelector('#set-themes .theme-card')`, 10000);
-const settingsInfo = await ev(`({ cards: document.querySelectorAll('#set-themes .theme-card').length, tp: [...document.querySelectorAll('#set-themes .tp')].map((t) => t.dataset.theme), note: !!document.querySelector('.set-note'), hash: location.hash, secs: document.querySelectorAll('#set-nav [data-setsec]').length })`);
+const settingsInfo = await ev(`({ cards: document.querySelectorAll('#set-themes .theme-card').length, tp: [...document.querySelectorAll('#set-themes .tp')].map((t) => t.dataset.theme), note: !!document.querySelector('#set-pane .set-lead'), hash: location.hash, secs: document.querySelectorAll('#set-nav [data-setsec]').length })`);
 await click('#set-nav [data-setsec="workspace"]');
 await poll(`document.getElementById('set-ws')`, 10000);
 const wsInfo = await ev(`({ name: document.getElementById('set-ws')?.value, replay: !!document.getElementById('set-replay') })`);
-ok('D34 settings is a page with sections, theme previews and the workspace name', settingsInfo.cards === 3 && settingsInfo.tp.join(',') === 'atelier,studio,darkroom' && settingsInfo.note && settingsInfo.secs === 7 && /#\/settings/.test(settingsInfo.hash) && wsInfo.name === 'Atelier Test' && wsInfo.replay, JSON.stringify({ settingsInfo, wsInfo }));
+ok('D34 settings is a page with sections, theme previews and the workspace name field', settingsInfo.cards === 3 && settingsInfo.tp.join(',') === 'atelier,studio,darkroom' && settingsInfo.note && settingsInfo.secs === 7 && /#\/settings/.test(settingsInfo.hash) && wsInfo.name === 'Atelier Test' && wsInfo.replay, JSON.stringify({ settingsInfo, wsInfo }));
 await shot('settings_atelier');
 await click('#set-replay');
 await poll(`!document.getElementById('onboard').hidden`, 12000);

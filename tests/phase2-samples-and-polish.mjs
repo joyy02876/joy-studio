@@ -63,12 +63,13 @@ const look = await ev(`(() => { const c = document.querySelectorAll('.preset-car
 ok('preset thumbnails are real, distinct renders', look.n >= 7 && look.uniq >= 5, JSON.stringify(look));
 await shot('p2_presets_samples');
 
-// without a personal photo, cards explain instead of silently doing nothing
+// without a personal photo, a preset opens the isolated sample preview
 await ev(`document.querySelector('.preset-card').click()`);
-await poll(`document.getElementById('toast').classList.contains('show')`, 8000);
-ok('applying with no photo explains samples are preview-only', /import a photo/i.test(await ev(`document.getElementById('toast').textContent`)));
+await poll(`!document.getElementById('pv-modal').hidden`, 8000);
+ok('clicking a preset with no photo opens the isolated sample preview', await ev(`document.getElementById('pvm-before').width > 100 && document.getElementById('pvm-apply').disabled`));
 ok('previewing samples writes no edits', (await ev(`localStorage.getItem('joy.edits.v1')`)) === null);
-ok('Open in Develop stays disabled without a photo', await ev(`document.getElementById('pv-develop').disabled`));
+await ev(`document.getElementById('pvm-close-2').click()`);
+await poll(`document.getElementById('pv-modal').hidden`, 8000);
 
 // switching sample repaints the grid
 const beforeSwitch = await ev(`document.querySelector('.preset-card .pc-thumb canvas').toDataURL('image/jpeg', .5)`);
@@ -89,23 +90,21 @@ await ev(`location.hash = '#/library'`);
 await poll(`document.querySelectorAll('#lib-grid .lib-loose').length >= 1`, 90000);
 await ev(`location.hash = '#/presets'`);
 await poll(`document.querySelectorAll('.preset-card').length >= 7`);
-await poll(`document.querySelector('.pv-scene[data-scene="user"]')`, 15000);
 await wait(500);
-const userState = await ev(`({ chip: !!document.querySelector('.pv-scene[data-scene="user"]'), active: document.querySelector('.pv-scene.on')?.dataset.scene, note: document.getElementById('pv-note').textContent, develop: document.getElementById('pv-develop').disabled })`);
-ok('a photo adds the Your photo scene and enables Develop', userState.chip && userState.active === 'landscape' && /built-in/i.test(userState.note) && userState.develop === false, JSON.stringify(userState));
-await ev(`document.querySelector('.pv-scene[data-scene="user"]').click()`);
-await poll(`document.querySelector('.pv-scene.on')?.dataset.scene === 'user'`, 8000);
-await poll(`document.querySelectorAll('.preset-card .pc-thumb canvas').length >= 7`, 45000);
-const userShot = await ev(`({ note: document.getElementById('pv-note').textContent, canvases: document.querySelectorAll('.preset-card .pc-thumb canvas').length })`);
-ok('the Your photo scene previews personal edits again', userShot.note === '' && userShot.canvases >= 7, JSON.stringify(userShot));
-ok('choosing a sample did not touch personal edits', (await ev(`localStorage.getItem('joy.edits.v1')`)) === null);
+const userState = await ev(`({ chips: document.querySelectorAll('.pv-scene').length, active: document.querySelector('.pv-scene.on')?.dataset.scene, note: document.getElementById('pv-note').textContent })`);
+ok('importing does not replace the bundled sample scenes', userState.chips === 5 && userState.active === 'landscape' && /built-in/i.test(userState.note), JSON.stringify(userState));
 await ev(`document.querySelector('.pv-scene[data-scene="indoor"]').click()`);
 await poll(`document.querySelector('.pv-scene.on')?.dataset.scene === 'indoor'`, 8000);
 await wait(400);
 ok('sample preview leaves the imported photo untouched', await ev(`(async () => { const e = JSON.parse(localStorage.getItem('joy.edits.v1') || 'null'); const cards = document.querySelectorAll('#lib-grid .lib-loose').length; return e === null && cards >= 0; })()`));
+const editsBefore = await ev(`localStorage.getItem('joy.edits.v1')`);
 await ev(`document.querySelector('.preset-card').click()`);
+await poll(`!document.getElementById('pv-modal').hidden`, 8000);
+ok('with a photo, clicking a preset previews without applying', !(await ev(`document.getElementById('pvm-apply').disabled`)) && (await ev(`localStorage.getItem('joy.edits.v1')`)) === editsBefore);
+await ev(`document.getElementById('pvm-apply').click()`);
 await poll(`!!localStorage.getItem('joy.edits.v1')`, 8000);
-ok('with a photo, clicking a preset still applies it', true);
+ok('explicit Apply writes the preset to the photo', true);
+await ev(`document.getElementById('pvm-close-2').click()`);
 
 // fluidity: menu entrance, modal entrance, theme cross-fade
 await ev(`location.hash = '#/library'`); await wait(500);
@@ -113,7 +112,8 @@ await ev(`document.getElementById('lib-more').click()`); await wait(120);
 const menuAnim = await ev(`getComputedStyle(document.getElementById('lib-menu')).animationName`);
 ok('toolbar menus animate in with the shared easing', /joyMenuIn/.test(menuAnim), menuAnim);
 await ev(`document.getElementById('lib-more').click()`); await wait(200);
-await ev(`document.getElementById('btn-help').click()`);
+await ev(`location.hash = '#/home'`); await wait(500);
+await ev(`document.querySelector('[data-act="help"]').click()`);
 await poll(`!document.getElementById('modal').hidden`, 5000);
 const modalAnim = await ev(`getComputedStyle(document.querySelector('#modal .modal-box')).animationName`);
 ok('dialogs animate in consistently', /joyModalIn/.test(modalAnim), modalAnim);

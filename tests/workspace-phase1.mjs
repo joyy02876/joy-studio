@@ -106,12 +106,20 @@ ok('P5 pair card carries format badge', via.some((c) => /CR3/.test(c.badge) && /
 const pairKey = await ev(`document.querySelector('#lib-grid .pair-split')?.dataset.pairSplit || ''`);
 ok('P6 pair key recorded', !!pairKey, pairKey);
 
-await clickSel('#lib-pairing');
-await poll(`document.querySelectorAll('#lib-grid .card').length === 4`, 8000);
-ok('P7 disabling pairing shows 4 separate cards', true);
-await clickSel('#lib-pairing');
+await clickSel('#lib-more');
+await clickSel('[data-rawmode="raw"]');
+await poll(`document.querySelectorAll('#lib-grid .card').length === 1`, 8000);
+const rawOnly = await ev(`({ n: document.querySelectorAll('#lib-grid .card').length, pairs: document.querySelectorAll('#lib-grid .pair-badge').length, title: document.querySelector('#lib-grid .lib-loose')?.title || '' })`);
+ok('P7 RAW only shows just the RAW file, unpaired', rawOnly.n === 1 && rawOnly.pairs === 0 && /\.CR3$/i.test(rawOnly.title), JSON.stringify(rawOnly));
+await clickSel('#lib-more');
+await clickSel('[data-rawmode="jpg"]');
 await poll(`document.querySelectorAll('#lib-grid .card').length === 3`, 8000);
-ok('P8 re-enabling pairing regroups the capture', true);
+const jpgOnly = await ev(`({ n: document.querySelectorAll('#lib-grid .card').length, pairs: document.querySelectorAll('#lib-grid .pair-badge').length })`);
+ok('P8 JPEG only shows the three JPEGs, unpaired', jpgOnly.n === 3 && jpgOnly.pairs === 0, JSON.stringify(jpgOnly));
+await clickSel('#lib-more');
+await clickSel('[data-rawmode="both"]');
+await poll(`document.querySelectorAll('#lib-grid .pair-badge').length === 1 && document.querySelectorAll('#lib-grid .card').length === 3`, 8000);
+ok('P8b RAW + JPEG regroups the matching capture', true);
 
 await clickSel('[data-libview="recent"]');
 await wait(400);

@@ -85,7 +85,7 @@ const bar = await ev(`(() => {
   const vis = (id) => { const e = document.getElementById(id); return !!e && e.offsetWidth > 0 && e.offsetHeight > 0; };
   return { show: vis('f-show'), pin: vis('btn-pin'), pick: vis('btn-pick-current'), reject: vis('btn-reject-batch'), cine: vis('btn-cine'), develop: vis('btn-develop'), more: vis('btn-cull-more'), finalize: vis('btn-finalize'), group: vis('btn-group'), next: vis('btn-next'), labels: vis('btn-labels'), ws: document.querySelectorAll('.cull-bar [data-ws]').length };
 })()`);
-ok('cull shows only view/compare/pick/reject/fullscreen/develop/more', bar.show && bar.pin && bar.pick && bar.reject && bar.cine && bar.develop && bar.more && !bar.finalize && !bar.group && !bar.next && !bar.labels && bar.ws === 0, JSON.stringify(bar));
+ok('cull toolbar keeps view/compare/pick/develop/finalize/more only', bar.show && bar.pin && bar.pick && bar.develop && bar.more && bar.finalize && !bar.reject && !bar.cine && !bar.group && !bar.next && !bar.labels && bar.ws === 0, JSON.stringify(bar));
 await ev(`document.getElementById('btn-cull-more').click()`); await wait(250);
 const moreOpen = await ev(`({ open: !document.getElementById('cull-menu').hidden, fin: document.getElementById('btn-finalize').offsetWidth > 0, sim: document.getElementById('btn-group').offsetWidth > 0 })`);
 ok('cull More menu exposes advanced actions', moreOpen.open && moreOpen.fin && moreOpen.sim, JSON.stringify(moreOpen));
