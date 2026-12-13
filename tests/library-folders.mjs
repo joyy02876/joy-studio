@@ -53,10 +53,11 @@ ok('OPFS test folder + picker mock ready', built === true);
 
 await ev(`document.querySelector('#lib-import').click()`);
 await poll(`document.querySelector('#toast').classList.contains('show')`, 20000);
-await ev(`document.querySelector('[data-libview="folders"]').click()`);
+await poll(`document.querySelector('#lib-grid .fcard[data-fid]')`, 30000);
 await wait(500);
 const fid = await ev(`document.querySelector('#lib-grid .fcard[data-fid]').dataset.fid`);
 ok('folder registers as a card', !!fid);
+ok('imported folder appears on All Photos', await ev(`document.querySelector('[data-libview="all"]').classList.contains('active')`));
 await poll(`(() => { const i = document.querySelector('.fcard[data-fid] .fcover img'); return i && i.src.startsWith('blob:'); })()`, 30000);
 ok('folder auto cover shows a photo thumb', true);
 const cover1 = await ev(`document.querySelector('.fcard[data-fid] .fcover img').src`);
@@ -88,8 +89,8 @@ await key('Escape', 'Escape', 27);
 await wait(300);
 ok('folder Quick Look closes back to the folder', await ev(`document.getElementById('ql').hidden && document.querySelectorAll('#lib-grid .lib-photo').length === 3`));
 
-// choose cover from the folders root
-await ev(`document.querySelector('[data-libview="folders"]').click()`);
+// choose cover from the library root
+await ev(`document.querySelector('[data-libview="all"]').click()`);
 await poll(`document.querySelector('.fcard[data-fid] .fmenu')`, 20000);
 await wait(400);
 await ev(`document.querySelector('.fcard[data-fid] .fmenu').click()`);

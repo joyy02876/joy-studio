@@ -46,7 +46,7 @@ const shot = async (name, format = 'jpeg') => {
   fs.writeFileSync(`/tmp/v46ds_${name}.${format}`, Buffer.from(s.data, 'base64'));
 };
 const LS = (k) => ev(`localStorage.getItem(${JSON.stringify(k)})`);
-const view = () => ev(`({ home: !document.getElementById('view-home').hidden, library: !document.getElementById('view-library').hidden, cull: !document.getElementById('view-cull').hidden, edit: !document.getElementById('view-edit').hidden, presets: !document.getElementById('view-presets').hidden })`);
+const view = () => ev(`({ home: !document.getElementById('view-home').hidden, library: !document.getElementById('view-library').hidden, cull: !document.getElementById('view-cull').hidden, edit: !document.getElementById('view-edit').hidden, presets: !document.getElementById('view-presets').hidden, settings: !document.getElementById('view-settings').hidden })`);
 const go = async (hash, key) => { await ev(`location.hash = ${JSON.stringify(hash)}`); await poll(`!document.getElementById('view-${key}').hidden`, 15000); await wait(400); };
 const probe = () => ev(`(() => {
   const cs = getComputedStyle(document.documentElement);
@@ -231,7 +231,7 @@ await go('#/cull', 'cull');
 await poll(`document.querySelector('#grid .card')`, 15000);
 await wait(700);
 const cull1 = await ev(`({ cards: document.querySelectorAll('#grid .card').length, img: document.querySelector('#grid .card img')?.naturalWidth || 0, bar: document.querySelectorAll('.cull-bar [data-ws]').length })`);
-ok('D29 cull shows the photos with theme swatches', cull1.cards >= 2 && cull1.img > 0 && cull1.bar === 5, JSON.stringify(cull1));
+ok('D29 cull shows the photos without canvas swatches', cull1.cards >= 2 && cull1.img > 0 && cull1.bar === 0, JSON.stringify(cull1));
 await click('#grid .card .vbtn.pick');
 await wait(400);
 const picked = await ev(`({ pk: document.querySelector('#grid .card').classList.contains('pk'), stages: JSON.parse(localStorage.getItem('joy.cull.v3') || 'null')?.stages?.[0]?.length ?? -1 })`);
@@ -240,7 +240,7 @@ await shot('cull_atelier');
 
 // ---------------------------------------------------------- 7. shell + routes
 const routes = [];
-for (const [hash, key] of [['#/home', 'home'], ['#/library', 'library'], ['#/cull', 'cull'], ['#/presets', 'presets'], ['#/edit', 'edit']]) {
+for (const [hash, key] of [['#/home', 'home'], ['#/library', 'library'], ['#/cull', 'cull'], ['#/presets', 'presets'], ['#/settings', 'settings'], ['#/edit', 'edit']]) {
   await ev(`location.hash = ${JSON.stringify(hash)}`);
   await poll(`!document.getElementById('view-${key}').hidden`, 15000);
   await wait(300);
@@ -262,8 +262,11 @@ ok('D33 collapsed state survives reload and can be undone', col2 === true && (aw
 await shot('home_atelier_collapsed_then_open');
 await click('#btn-settings');
 await poll(`document.querySelector('#set-themes .theme-card')`, 10000);
-const settingsInfo = await ev(`({ cards: document.querySelectorAll('#set-themes .theme-card').length, tp: [...document.querySelectorAll('#set-themes .tp')].map((t) => t.dataset.theme), name: document.getElementById('set-ws')?.value, replay: !!document.getElementById('set-replay'), note: !!document.querySelector('.set-note') })`);
-ok('D34 settings offers real theme previews, the workspace name and replay', settingsInfo.cards === 3 && settingsInfo.tp.join(',') === 'atelier,studio,darkroom' && settingsInfo.name === 'Atelier Test' && settingsInfo.replay && settingsInfo.note, JSON.stringify(settingsInfo));
+const settingsInfo = await ev(`({ cards: document.querySelectorAll('#set-themes .theme-card').length, tp: [...document.querySelectorAll('#set-themes .tp')].map((t) => t.dataset.theme), note: !!document.querySelector('.set-note'), hash: location.hash, secs: document.querySelectorAll('#set-nav [data-setsec]').length })`);
+await click('#set-nav [data-setsec="workspace"]');
+await poll(`document.getElementById('set-ws')`, 10000);
+const wsInfo = await ev(`({ name: document.getElementById('set-ws')?.value, replay: !!document.getElementById('set-replay') })`);
+ok('D34 settings is a page with sections, theme previews and the workspace name', settingsInfo.cards === 3 && settingsInfo.tp.join(',') === 'atelier,studio,darkroom' && settingsInfo.note && settingsInfo.secs === 7 && /#\/settings/.test(settingsInfo.hash) && wsInfo.name === 'Atelier Test' && wsInfo.replay, JSON.stringify({ settingsInfo, wsInfo }));
 await shot('settings_atelier');
 await click('#set-replay');
 await poll(`!document.getElementById('onboard').hidden`, 12000);
@@ -301,7 +304,9 @@ await shot('mobile_presets');
 await click('#m-settings');
 await poll(`document.querySelector('#set-themes .theme-card')`, 10000);
 const mSet = await overflow();
-ok('D41 the mobile settings sheet fits and shows theme previews', mSet.sw <= mSet.iw + 1 && (await ev(`document.querySelectorAll('#set-themes .theme-card').length`)) === 3, JSON.stringify(mSet));
+ok('D41 the mobile settings page fits and shows theme previews', mSet.sw <= mSet.iw + 1 && (await ev(`document.querySelectorAll('#set-themes .theme-card').length`)) === 3, JSON.stringify(mSet));
+await click('#set-nav [data-setsec="workspace"]');
+await poll(`document.getElementById('set-replay')`, 10000);
 await click('#set-replay');
 await poll(`!document.getElementById('onboard').hidden`, 12000);
 await wait(700);

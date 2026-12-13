@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#F4F0E8">
 <title>JOY STUDIO — Your photographs. Your workflow.</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2330271F'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%238A674B' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=46">
-<link rel="stylesheet" href="css/redesign.css?v=46">
+<link rel="stylesheet" href="css/style.css?v=47">
+<link rel="stylesheet" href="css/redesign.css?v=47">
 <script>
 /* Set the theme before first paint so there is no flash. Mirrors js/app.js. */
 (function () {
@@ -33,7 +33,7 @@
   <!-- SIDEBAR ---------------------------------------------------------- -->
   <aside class="side" id="side" aria-label="Sections">
     <a class="side-brand brand" href="#/home" aria-label="JOY STUDIO home">JOY<span>STUDIO</span></a>
-    <button class="side-ws" id="side-ws" type="button" title="Workspace settings">
+    <button class="side-ws" id="side-ws" type="button" title="Rename this workspace" aria-label="Rename this workspace">
       <span class="ws-mark" aria-hidden="true"></span>
       <span class="ws-txt"><b id="ws-name">My Studio</b><small data-i18n="side.local">Local workspace</small></span>
     </button>
@@ -60,10 +60,6 @@
       </a>
     </nav>
     <div class="side-foot">
-      <button class="side-action" id="btn-theme" type="button" title="Change appearance">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16"/></svg>
-        <span data-i18n="settings.appearance">Appearance</span>
-      </button>
       <button class="side-action" id="btn-settings" type="button" title="Settings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>
         <span data-i18n="settings.title">Settings</span>
@@ -99,19 +95,14 @@
           <button class="lnav active" data-libview="all" data-i18n="nav.all">All Photos</button>
           <button class="lnav" data-libview="recent" data-i18n="nav.recent">Recently Added</button>
           <button class="lnav" data-libview="trash" data-i18n="nav.trash">Recently Deleted</button>
-          <button class="lnav" data-libview="folders" data-i18n="nav.folders">Folders</button>
           <button class="lnav" data-libview="edited" data-i18n="nav.edited">Edited</button>
           <span class="sp"></span>
-          <label class="pair-toggle" title="Show RAW+JPEG captures as one card">
-            <input type="checkbox" id="lib-pairing" checked>
-            <span data-i18n="nav.pairing">RAW+JPEG pairing</span>
-          </label>
         </div>
         <div class="lib-bar">
           <div class="crumbs" id="lib-crumbs"></div>
           <span class="sp"></span>
-          <input class="lib-search" id="lib-search" type="search" placeholder="Search folders" data-i18n-ph="lib.searchPh" autocomplete="off">
-          <select id="lib-sort" class="lib-sort" aria-label="Sort folders">
+          <input class="lib-search" id="lib-search" type="search" placeholder="Search library" data-i18n-ph="lib.searchPh" autocomplete="off">
+          <select id="lib-sort" class="lib-sort" aria-label="Sort library">
             <option value="name" data-i18n="lib.sort.name">Name</option>
             <option value="date" data-i18n="lib.sort.date">Recent</option>
           </select>
@@ -120,15 +111,23 @@
             <button class="tbtn dens" data-density="comfortable" title="Medium thumbnails" data-i18n-title="lib.densityM">M</button>
             <button class="tbtn dens" data-density="large" title="Large thumbnails" data-i18n-title="lib.densityL">L</button>
           </div>
-          <label class="lib-date-toggle" title="Show capture date on cards">
-            <input type="checkbox" id="lib-dates">
-            <span data-i18n="lib.dates">Dates</span>
-          </label>
-          <span class="ws-pick" data-ws-swatches></span>
-          <button class="tbtn" id="lib-cache" data-i18n-title="lib.clearTitle">Cache</button>
-          <button class="tbtn" id="lib-new" data-i18n="lib.new">New folder</button>
-          <button class="tbtn" id="lib-import-photos" data-i18n="lib.importPhotos">Import photos</button>
-          <button class="tbtn primary" id="lib-import" data-i18n="lib.import">Import folder</button>
+          <button class="tbtn bar-more-btn" id="lib-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="lib.moreActions">More</button>
+          <div class="bar-menu" id="lib-menu" role="menu" hidden>
+            <button class="tbtn" id="lib-new" role="menuitem" data-i18n="lib.new">New folder</button>
+            <button class="tbtn" id="lib-import-photos" role="menuitem" data-i18n="lib.importPhotos">Import photos</button>
+            <button class="tbtn primary" id="lib-import" role="menuitem" data-i18n="lib.import">Import folder</button>
+            <div class="bar-menu-sep"></div>
+            <label class="pair-toggle" title="Show RAW+JPEG captures as one card">
+              <input type="checkbox" id="lib-pairing" checked>
+              <span data-i18n="nav.pairing">RAW+JPEG pairing</span>
+            </label>
+            <label class="lib-date-toggle" title="Show capture date on cards">
+              <input type="checkbox" id="lib-dates">
+              <span data-i18n="lib.dates">Dates</span>
+            </label>
+            <div class="bar-menu-sep"></div>
+            <button class="tbtn" id="lib-cache" role="menuitem" data-i18n-title="lib.clearTitle">Clear thumbnail cache</button>
+          </div>
         </div>
         <div class="lib-selbar" id="lib-selbar" hidden>
           <span class="selbar-count" id="lib-sel-count"></span>
@@ -157,43 +156,49 @@
               <option value="unmarked" data-i18n="opt.unmarked">Unmarked</option>
             </select>
           </label>
-          <label class="tool"><span data-i18n="bar.sort">Sort</span>
-            <select id="f-sort">
-              <option value="time" data-i18n="opt.time">Capture time</option>
-              <option value="name" data-i18n="opt.name">File name</option>
-            </select>
-          </label>
-          <label class="tool"><span data-i18n="bar.gap">Similar = shot within</span>
-            <select id="f-gap">
-              <option value="1">1 s</option>
-              <option value="2" selected>2 s</option>
-              <option value="5">5 s</option>
-              <option value="10">10 s</option>
-              <option value="30">30 s</option>
-            </select>
-          </label>
-          <label class="tool"><span data-i18n="bar.size">Size</span> <input id="f-size" type="range" min="120" max="400" value="210"></label>
-          <span class="ws-pick" data-ws-swatches></span>
-          <button class="tbtn add-btn" id="btn-add-files" data-i18n="bar.addFiles" data-i18n-title="bar.addFilesTitle">Files</button>
-          <button class="tbtn add-btn" id="btn-add-folder" data-i18n="bar.addFolder" data-i18n-title="bar.addFolderTitle">Folder</button>
           <span class="count" id="count"></span>
           <span class="sp"></span>
-          <button class="tbtn" id="btn-large"><span data-i18n="bar.large">Large view</span> <kbd>Enter</kbd></button>
-          <button class="tbtn" id="btn-side2"><span data-i18n="bar.side2">Side by side</span> <kbd>2</kbd></button>
-          <button class="tbtn" id="btn-side4"><span data-i18n="bar.side4">Side by side</span> <kbd>4</kbd></button>
-          <button class="tbtn" id="btn-group"><span data-i18n="bar.similar">Similar shots</span> <kbd>G</kbd></button>
-          <span class="pin-box" id="pin-box" hidden>
-            <span class="pin-text" id="pin-text"></span>
-            <button class="tbtn on" id="btn-pin"><span data-i18n="bar.pin">Compare picked</span> <kbd>V</kbd></button>
-            <button class="tbtn" id="btn-pin-clear" data-i18n="bar.clear">Clear</button>
-          </span>
-          <button class="tbtn" id="btn-next"><span data-i18n="bar.next">Next round</span> <kbd>N</kbd></button>
+          <button class="tbtn" id="btn-pin"><span data-i18n="bar.pin">Compare picked</span> <kbd>V</kbd></button>
+          <button class="tbtn" id="btn-pick-current"><span data-i18n="bar.pick">Pick</span> <kbd>P</kbd></button>
           <button class="tbtn danger" id="btn-reject-batch" data-i18n-title="bar.rejectBatchTitle"><span data-i18n="bar.rejectBatch">Rejected</span> <span id="reject-count">(0)</span></button>
-          <button class="tbtn danger" id="btn-delete" data-i18n-title="bar.deleteTitle"><span data-i18n="bar.delete">Delete</span> <kbd>Del</kbd></button>
-          <button class="tbtn finalize" id="btn-finalize" data-i18n="fin.btn">Finalize cull</button>
+          <button class="tbtn" id="btn-cine"><span data-i18n="bar.fullscreen">Full screen</span> <kbd>Space</kbd></button>
           <button class="tbtn primary" id="btn-develop" data-i18n="bar.develop">Develop</button>
-          <button class="tbtn" id="btn-labels" data-i18n="bar.labels">Labels</button>
-          <button class="tbtn" id="btn-keys" data-i18n="bar.keys">Keys</button>
+          <button class="tbtn bar-more-btn" id="btn-cull-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="bar.more">More</button>
+          <div class="bar-menu cull-menu" id="cull-menu" role="menu" hidden>
+            <button class="tbtn add-btn" id="btn-add-files" role="menuitem" data-i18n="bar.addFiles" data-i18n-title="bar.addFilesTitle">Files</button>
+            <button class="tbtn add-btn" id="btn-add-folder" role="menuitem" data-i18n="bar.addFolder" data-i18n-title="bar.addFolderTitle">Folder</button>
+            <div class="bar-menu-sep"></div>
+            <label class="tool"><span data-i18n="bar.sort">Sort</span>
+              <select id="f-sort">
+                <option value="time" data-i18n="opt.time">Capture time</option>
+                <option value="name" data-i18n="opt.name">File name</option>
+              </select>
+            </label>
+            <label class="tool"><span data-i18n="bar.gap">Similar = shot within</span>
+              <select id="f-gap">
+                <option value="1">1 s</option>
+                <option value="2" selected>2 s</option>
+                <option value="5">5 s</option>
+                <option value="10">10 s</option>
+                <option value="30">30 s</option>
+              </select>
+            </label>
+            <label class="tool"><span data-i18n="bar.size">Size</span> <input id="f-size" type="range" min="120" max="400" value="210"></label>
+            <div class="bar-menu-sep"></div>
+            <button class="tbtn" id="btn-large" role="menuitem"><span data-i18n="bar.large">Large view</span> <kbd>Enter</kbd></button>
+            <button class="tbtn" id="btn-side2" role="menuitem"><span data-i18n="bar.side2">Side by side</span> <kbd>2</kbd></button>
+            <button class="tbtn" id="btn-side4" role="menuitem"><span data-i18n="bar.side4">Side by side</span> <kbd>4</kbd></button>
+            <button class="tbtn" id="btn-group" role="menuitem"><span data-i18n="bar.similar">Similar shots</span> <kbd>G</kbd></button>
+            <span class="pin-box" id="pin-box" hidden>
+              <span class="pin-text" id="pin-text"></span>
+              <button class="tbtn" id="btn-pin-clear" role="menuitem" data-i18n="bar.clear">Clear</button>
+            </span>
+            <button class="tbtn" id="btn-next" role="menuitem"><span data-i18n="bar.next">Next round</span> <kbd>N</kbd></button>
+            <button class="tbtn danger" id="btn-delete" role="menuitem" data-i18n-title="bar.deleteTitle"><span data-i18n="bar.delete">Delete</span> <kbd>Del</kbd></button>
+            <button class="tbtn finalize" id="btn-finalize" role="menuitem" data-i18n="fin.btn">Finalize cull</button>
+            <button class="tbtn" id="btn-labels" role="menuitem" data-i18n="bar.labels">Labels</button>
+            <button class="tbtn" id="btn-keys" role="menuitem" data-i18n="bar.keys">Keys</button>
+          </div>
         </div>
         <div class="grid" id="grid"></div>
         <div class="hintbar">
@@ -234,6 +239,22 @@
         </div></div>
       </section>
 
+      <!-- SETTINGS ---------------------------------------------------- -->
+      <section id="view-settings" class="view settings-view" hidden>
+        <div class="set-page">
+          <aside class="set-nav" id="set-nav" aria-label="Settings sections">
+            <button type="button" class="set-nav-item active" data-setsec="appearance" data-i18n="settings.appearance">Appearance</button>
+            <button type="button" class="set-nav-item" data-setsec="workspace" data-i18n="settings.workspace">Workspace</button>
+            <button type="button" class="set-nav-item" data-setsec="import" data-i18n="settings.import">Import</button>
+            <button type="button" class="set-nav-item" data-setsec="export" data-i18n="settings.export">Export</button>
+            <button type="button" class="set-nav-item" data-setsec="shortcuts" data-i18n="settings.shortcuts">Keyboard Shortcuts</button>
+            <button type="button" class="set-nav-item" data-setsec="storage" data-i18n="settings.storage">Storage</button>
+            <button type="button" class="set-nav-item" data-setsec="account" data-i18n="settings.account">Account &amp; Security</button>
+          </aside>
+          <div class="set-pane" id="set-pane"></div>
+        </div>
+      </section>
+
       <!-- EDIT -------------------------------------------------------- -->
       <section id="view-edit" class="view" hidden>
         <div class="editor">
@@ -266,7 +287,7 @@
               <button class="btn ghost" id="btn-versions" data-i18n="vc.versions" data-i18n-title="vc.versionsTitle">Versions</button>
               <button class="btn ghost" id="btn-reset" title="Reset all adjustments" data-i18n="editor.reset" data-i18n-title="editor.resetTitle">Reset</button>
               <button class="btn ghost" id="btn-export-video" data-i18n="editor.video" data-i18n-title="editor.videoTitle">Video</button>
-              <span class="ws-pick" data-ws-swatches="color" data-i18n-title="ws.custom"></span>
+              <span class="ws-pick" data-ws-swatches title="Canvas colour — viewing only" aria-label="Canvas colour"></span>
               <button class="btn primary" id="btn-export" title="Export the current look" data-i18n="editor.export" data-i18n-title="editor.exportTitle">Export</button>
             </div>
             <div class="crop-bar" id="crop-bar" hidden>
@@ -424,6 +445,6 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <div class="ctxmenu" id="ctxmenu" hidden role="menu"></div>
 
-<script type="module" src="js/app.js?v=46"></script>
+<script type="module" src="js/app.js?v=47"></script>
 </body>
 </html>

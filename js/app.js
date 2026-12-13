@@ -367,11 +367,19 @@ const els = {
   btnSide: $('#btn-side'),
   sideWs: $('#side-ws'),
   wsName: $('#ws-name'),
-  btnTheme: $('#btn-theme'),
   btnSettings: $('#btn-settings'),
   mSettings: $('#m-settings'),
   viewHome: $('#view-home'),
   homeWrap: $('#home-wrap'),
+  viewSettings: $('#view-settings'),
+  setNav: $('#set-nav'),
+  setPane: $('#set-pane'),
+  libMore: $('#lib-more'),
+  libMenu: $('#lib-menu'),
+  cullMore: $('#btn-cull-more'),
+  cullMenu: $('#cull-menu'),
+  pickCurrent: $('#btn-pick-current'),
+  btnCine: $('#btn-cine'),
   viewPresets: $('#view-presets'),
   pvCats: $('#pv-cats'),
   pvGrid: $('#pv-grid'),
@@ -457,7 +465,7 @@ const editHist = readStore(HIST_KEY, {});
 const PAIRING_KEY = 'joy.pairing.v1';
 let pairingOn = readStore(PAIRING_KEY, true) !== false;
 const NAV_KEY = 'joy.libnav.v1';
-const NAV_VIEWS = ['all', 'recent', 'trash', 'folders', 'edited'];
+const NAV_VIEWS = ['all', 'recent', 'trash', 'edited'];
 let libCollection = NAV_VIEWS.includes(readStore(NAV_KEY, 'all')) ? readStore(NAV_KEY, 'all') : 'all';
 const GRID_KEY = 'joy.gridsize.v1';
 const GRID_SIZES = ['compact', 'comfortable', 'large'];
@@ -2518,11 +2526,19 @@ async function showLibrary() {
   state.preview = null;
   state.view = 'library';
   if (cull.cine) setCine(false);
+  if (libCollection === 'folders' && lib.stack.length) {
+    libCollection = 'all';
+    lib.stack = [];
+    lib.files = [];
+    lib.subs = [];
+    lib.sel.clear();
+  }
   els.viewCull.hidden = true;
   els.viewEdit.hidden = true;
   els.viewer.hidden = true;
   els.viewHome.hidden = true;
   els.viewPresets.hidden = true;
+  els.viewSettings.hidden = true;
   els.viewLibrary.hidden = false;
   setTabs('library');
   document.title = t('title.library');
@@ -2569,14 +2585,16 @@ function renderLibrary() {
   applyGridPrefs();
   lib.search = (els.libSearch.value || '').trim().toLowerCase();
   els.libSort.value = lib.sort;
-  els.libCrumbs.hidden = libCollection !== 'folders';
+  const browsing = libCollection === 'folders' && lib.stack.length > 0;
+  els.libCrumbs.hidden = !browsing;
   for (const b of els.libNav.querySelectorAll('[data-libview]')) {
-    b.classList.toggle('active', b.dataset.libview === libCollection);
+    const active = libCollection === 'folders' ? 'all' : libCollection;
+    b.classList.toggle('active', b.dataset.libview === active);
   }
   if (libCollection !== 'trash') clearTrashPhotos();
-  if (libCollection !== 'folders') renderCollection();
-  else if (lib.stack.length) renderFolder();
-  else renderRoot();
+  if (browsing) renderFolder();
+  else if (libCollection === 'all' || libCollection === 'folders') renderRoot();
+  else renderCollection();
   renderSelBar();
   updateCacheLabel();
 }
@@ -3201,7 +3219,8 @@ function renderRoot() {
     .sort(lib.sort === 'date'
       ? (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
       : (a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
-  els.libIntro.innerHTML = `<h2>${esc(t('tab.library'))}</h2><span class="usage">${esc(tN('lib.folders', list.length))} · ${esc(tN('lib.photosN', lps.length))}</span>`;
+  const inFolders = Object.keys(libmap).length;
+  els.libIntro.innerHTML = `<h2>${esc(t('nav.all'))}</h2><span class="usage">${esc(tN('lib.folders', list.length))} · ${esc(tN('lib.photosN', lps.length))}${inFolders ? ` · ${esc(tN('lib.inFolders', inFolders))}` : ''}</span>`;
   const parts = [];
   if (lps.length) {
     const groups = groupPairs(lps);
@@ -3213,7 +3232,9 @@ function renderRoot() {
     for (const f of list) parts.push(folderCard(f));
   }
   if (!parts.length) {
-    els.libGrid.innerHTML = `<div class="lib-empty"><b>${q ? esc(t('lib.noMatch')) : esc(t('lib.empty'))}</b><br>${esc(t('lib.emptyHint'))}</div>`;
+    els.libGrid.innerHTML = `<div class="lib-empty"><b>${q ? esc(t('lib.noMatch')) : esc(t('lib.empty'))}</b><br>${esc(t('lib.emptyHint'))}${q ? '' : `<div class="empty-actions">
+      <button class="tbtn primary" data-empty-add="files">${esc(t('bar.addFiles'))}</button>
+      <button class="tbtn" data-empty-add="folder">${esc(t('bar.addFolder'))}</button></div>`}</div>`;
     return;
   }
   paintGrid(parts, () => { for (const f of list) primeFolder(f); });
@@ -3639,6 +3660,16 @@ function closeCtxMenu() {
   els.ctxMenu.hidden = true;
   els.ctxMenu.innerHTML = '';
   ctxAnchor = null;
+}
+
+function closeBarMenus() {
+  for (const [btn, menu] of [[els.libMore, els.libMenu], [els.cullMore, els.cullMenu]]) {
+    if (menu) menu.hidden = true;
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'false');
+      btn.classList.remove('on');
+    }
+  }
 }
 
 function openCtxMenu(x, y, items) {
@@ -4660,6 +4691,11 @@ async function openFinalize() {
       <div class="fin-stat"><b>${picked.length}</b><span>${t('fin.picked')}</span></div>
       <div class="fin-stat"><b>${rejected.length}</b><span>${t('fin.rejected')}</span></div>
       <div class="fin-stat"><b>${esc(fmtBytes(rejectedSize))}</b><span>${t('fin.freed')}</span></div>
+    </div>
+    <div class="fin-summary">
+      <h4>${t('fin.what')}</h4>
+      <p class="fin-keep">${esc(t('fin.keepLine', { n: picked.length }))}</p>
+      <p class="fin-remove">${rejected.length ? esc(t('fin.removeLine', { n: rejected.length })) : esc(t('fin.removeNone'))}</p>
     </div>
     ${unmovable ? `<p class="mnote">${esc(t('fin.unmovable', { n: unmovable }))}</p>` : ''}
     <div class="fin-sec">
@@ -6446,6 +6482,7 @@ async function enterEdit(id) {
   els.viewLibrary.hidden = true;
   els.viewHome.hidden = true;
   els.viewPresets.hidden = true;
+  els.viewSettings.hidden = true;
   els.viewEdit.hidden = false;
   setTabs('edit');
   state.cropMode = false;
@@ -6591,6 +6628,7 @@ function showCull() {
   els.viewLibrary.hidden = true;
   els.viewHome.hidden = true;
   els.viewPresets.hidden = true;
+  els.viewSettings.hidden = true;
   setTabs('cull');
   renderStages();
   renderGrid();
@@ -7607,6 +7645,9 @@ function refreshLanguage() {
   } else if (state.view === 'presets') {
     renderPresetsView();
     document.title = t('title.presets');
+  } else if (state.view === 'settings') {
+    renderSettingsPane();
+    document.title = t('title.settings');
   } else if (state.view === 'cull') {
     if (cull.view === 'viewer') renderViewer();
     else renderGrid();
@@ -7730,6 +7771,28 @@ function bindEvents() {
     const b = e.target.closest('[data-libview]');
     if (b) setLibCollection(b.dataset.libview);
   });
+  const bindBarMenu = (btn, menu) => {
+    if (!btn || !menu) return;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = menu.hidden;
+      closeBarMenus();
+      menu.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      btn.classList.toggle('on', open);
+    });
+  };
+  bindBarMenu(els.libMore, els.libMenu);
+  bindBarMenu(els.cullMore, els.cullMenu);
+  els.pickCurrent?.addEventListener('click', () => {
+    const list = currentList();
+    const p = list[cull.cursor];
+    if (p) pickAction(p.id, 'pick');
+  });
+  els.btnCine?.addEventListener('click', () => {
+    if (cull.view === 'viewer' && cull.cine) setCine(false);
+    else openCine();
+  });
   els.libPairing.checked = pairingOn;
   els.libPairing.addEventListener('change', () => {
     pairingOn = !!els.libPairing.checked;
@@ -7770,6 +7833,12 @@ function bindEvents() {
   });
   els.libGrid.addEventListener('click', (e) => {
     closeCtxMenu();
+    const addEmpty = e.target.closest('[data-empty-add]');
+    if (addEmpty) {
+      if (addEmpty.dataset.emptyAdd === 'folder') els.libImport.click();
+      else els.libImportPhotos.click();
+      return;
+    }
     const restore = e.target.closest('[data-trash-restore]');
     if (restore) { restorePhoto(restore.dataset.trashRestore); return; }
     const purge = e.target.closest('[data-trash-purge]');
@@ -7864,6 +7933,8 @@ function bindEvents() {
   els.libGrid.addEventListener('scroll', cancelFolderHover, { passive: true });
 
   document.addEventListener('pointerdown', (e) => {
+    if (els.libMenu && !els.libMenu.hidden && !els.libMenu.contains(e.target) && !els.libMore?.contains(e.target)) closeBarMenus();
+    if (els.cullMenu && !els.cullMenu.hidden && !els.cullMenu.contains(e.target) && !els.cullMore?.contains(e.target)) closeBarMenus();
     if (els.ctxMenu.hidden) return;
     if (els.ctxMenu.contains(e.target)) return;
     closeCtxMenu();
@@ -8301,6 +8372,12 @@ function route() {
     showPresetsView();
     return;
   }
+  if (hash.startsWith('#/settings')) {
+    els.viewer.hidden = true;
+    const sec = (hash.match(/^#\/settings\/([a-z]+)/) || [])[1];
+    showSettings(sec);
+    return;
+  }
   if (hash.startsWith('#/library')) {
     els.viewer.hidden = true;
     showLibrary();
@@ -8587,6 +8664,7 @@ function showHome() {
   els.viewLibrary.hidden = true;
   els.viewEdit.hidden = true;
   els.viewPresets.hidden = true;
+  els.viewSettings.hidden = true;
   els.viewHome.hidden = false;
   setTabs('home');
   document.title = t('title.home');
@@ -8749,6 +8827,7 @@ function showPresetsView() {
   els.viewLibrary.hidden = true;
   els.viewEdit.hidden = true;
   els.viewHome.hidden = true;
+  els.viewSettings.hidden = true;
   els.viewPresets.hidden = false;
   setTabs('presets');
   document.title = t('title.presets');
@@ -8756,16 +8835,58 @@ function showPresetsView() {
 }
 
 /* ------------------------------------------------------------- settings */
-function openSettings() {
+const SET_SECTIONS = ['appearance', 'workspace', 'import', 'export', 'shortcuts', 'storage', 'account'];
+let settingsSection = 'appearance';
+
+function openSettings(section) {
+  const sec = SET_SECTIONS.includes(section) ? section : 'appearance';
+  const hash = `#/settings/${sec}`;
+  if (location.hash === hash) showSettings(sec);
+  else location.hash = hash;
+}
+
+function showSettings(section = settingsSection) {
+  state.preview = null;
+  state.view = 'settings';
+  if (cull.cine) setCine(false);
+  els.viewer.hidden = true;
+  els.viewCull.hidden = true;
+  els.viewLibrary.hidden = true;
+  els.viewEdit.hidden = true;
+  els.viewHome.hidden = true;
+  els.viewPresets.hidden = true;
+  els.viewSettings.hidden = false;
+  setTabs('settings');
+  settingsSection = SET_SECTIONS.includes(section) ? section : 'appearance';
+  for (const b of els.setNav.querySelectorAll('[data-setsec]')) {
+    b.classList.toggle('active', b.dataset.setsec === settingsSection);
+  }
+  renderSettingsPane();
+  document.title = t('title.settings');
+}
+
+function settingsBack() {
+  if (history.length > 1) history.back();
+  else goHome();
+}
+
+function renderSettingsPane() {
   const ws = wsNameStored();
-  openModal(`<h3>${esc(t('settings.title'))}</h3>
-    <div class="settings-body">
+  const sec = settingsSection;
+  const back = `<div class="set-actions set-foot"><button class="tbtn primary" id="set-done" data-set-back>${esc(t('settings.back'))}</button></div>`;
+  const pane = {
+    appearance: `
       <div class="set-group">
         <h4>${esc(t('settings.appearance'))}</h4>
+        <p class="set-lead">${esc(t('settings.appearanceNote'))}</p>
         <div class="set-themes" id="set-themes">${themeCardHTML(currentTheme())}</div>
       </div>
+      <div class="set-note">${QA_ICONS.photo}<span>${esc(t('settings.canvasNote'))}</span></div>
+      ${back}`,
+    workspace: `
       <div class="set-group">
         <h4>${esc(t('settings.workspace'))}</h4>
+        <p class="set-lead">${esc(t('settings.workspaceNote'))}</p>
         <div class="set-row">
           <span class="set-lbl"><b>${esc(t('settings.wsName'))}</b><span>${esc(t('settings.wsNameHint'))}</span></span>
           <span class="set-inline"><input class="set-name" id="set-ws" maxlength="40" autocomplete="off" value="${esc(ws)}" placeholder="${esc(t('side.defaultName'))}"><button class="tbtn" id="set-ws-save">${esc(t('settings.saveName'))}</button></span>
@@ -8774,29 +8895,96 @@ function openSettings() {
           <span class="set-lbl"><b>${esc(t('settings.language'))}</b><span>${esc(getLang() === 'fr' ? 'Français' : 'English')}</span></span>
           <span class="set-inline"><button class="tbtn" id="set-lang">${esc(t('settings.switchLang'))}</button></span>
         </div>
+        <div class="set-row">
+          <span class="set-lbl"><b>${esc(t('settings.intro'))}</b><span>${esc(t('settings.introHint'))}</span></span>
+          <span class="set-inline"><button class="tbtn" id="set-replay">${esc(t('settings.replay'))}</button></span>
+        </div>
       </div>
+      ${back}`,
+    import: `
       <div class="set-group">
-        <h4>${esc(t('settings.intro'))}</h4>
-        <div class="set-actions"><button class="tbtn" id="set-replay">${esc(t('settings.replay'))}</button></div>
+        <h4>${esc(t('settings.import'))}</h4>
+        <p class="set-lead">${esc(t('settings.importNote'))}</p>
+        <div class="set-row">
+          <span class="set-lbl"><b>${esc(t('settings.pairingTitle'))}</b><span>${esc(t('settings.pairingHint'))}</span></span>
+          <label class="pair-toggle"><input type="checkbox" id="set-pairing" ${pairingOn ? 'checked' : ''}><span>${esc(t('nav.pairing'))}</span></label>
+        </div>
+        <div class="set-actions">
+          <button class="tbtn" id="set-import-files">${esc(t('lib.importPhotos'))}</button>
+          <button class="tbtn primary" id="set-import-folder">${esc(t('lib.import'))}</button>
+        </div>
       </div>
-      <div class="set-note">${QA_ICONS.lock}<span>${esc(t('settings.localNote'))}</span></div>
-      <div class="set-actions" style="justify-content:flex-end"><button class="tbtn primary" id="set-done">${esc(t('settings.done'))}</button></div>
-    </div>`);
-  bindThemeChoices(els.modalBox);
+      ${back}`,
+    export: `
+      <div class="set-group">
+        <h4>${esc(t('settings.export'))}</h4>
+        <p class="set-lead">${esc(t('settings.exportNote'))}</p>
+        <div class="set-actions"><button class="tbtn" id="set-open-save">${esc(t('settings.exportOpen'))}</button></div>
+      </div>
+      ${back}`,
+    shortcuts: `
+      <div class="set-group">
+        <h4>${esc(t('settings.shortcuts'))}</h4>
+        <p class="set-lead">${esc(t('settings.shortcutsNote'))}</p>
+        <div class="set-keys">${SHORTCUTS.slice(0, 12).map(([k, key]) =>
+          `<div class="set-key-row"><span>${k.split(' ').map((x) => (x === '+' ? '+' : `<kbd>${x}</kbd>`)).join(' ')}</span><span>${t(key)}</span></div>`).join('')}</div>
+        <div class="set-actions"><button class="tbtn" id="set-open-keys">${esc(t('settings.shortcutsAll'))}</button></div>
+      </div>
+      ${back}`,
+    storage: `
+      <div class="set-group">
+        <h4>${esc(t('settings.storage'))}</h4>
+        <p class="set-lead">${esc(t('settings.storageLead'))}</p>
+        <div class="set-note">${QA_ICONS.lock}<span>${esc(t('settings.storageBody', { photos: photos.filter((p) => p.local).length, folders: lib.folders.length }))}</span></div>
+        <div class="set-actions"><button class="tbtn" id="set-cache">${esc(t('settings.cacheClear'))}</button></div>
+      </div>
+      ${back}`,
+    account: `
+      <div class="set-group">
+        <h4>${esc(t('settings.account'))}</h4>
+        <p class="set-lead">${esc(t('settings.accountLead'))}</p>
+        <div class="set-note">${QA_ICONS.lock}<span>${esc(t('settings.localNote'))}</span></div>
+      </div>
+      ${back}`,
+  };
+  els.setPane.innerHTML = pane[sec] || pane.appearance;
+  bindSettingsPane();
+}
+
+function bindSettingsPane() {
+  const pane = els.setPane;
+  if (!pane) return;
+  bindThemeChoices(pane);
+  for (const b of pane.querySelectorAll('[data-set-back]')) b.addEventListener('click', settingsBack);
+  const scoped = (id) => pane.querySelector(`#${id}`);
   const saveName = () => {
-    const v = setWsName($('#set-ws').value, { persist: true });
-    $('#set-ws').value = v;
+    const input = scoped('set-ws');
+    const v = setWsName(input.value, { persist: true });
+    input.value = v;
     toast(t('settings.nameSaved'));
   };
-  $('#set-ws-save').onclick = saveName;
-  $('#set-ws').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveName(); });
-  $('#set-lang').onclick = () => {
+  scoped('set-ws-save')?.addEventListener('click', saveName);
+  scoped('set-ws')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveName(); });
+  scoped('set-lang')?.addEventListener('click', () => {
     setLang(getLang() === 'fr' ? 'en' : 'fr');
     refreshLanguage();
-    openSettings();
-  };
-  $('#set-replay').onclick = () => { closeModal(); openOnboarding('welcome'); };
-  $('#set-done').onclick = closeModal;
+    renderSettingsPane();
+  });
+  scoped('set-replay')?.addEventListener('click', () => openOnboarding('welcome'));
+  scoped('set-pairing')?.addEventListener('change', (e) => {
+    pairingOn = !!e.target.checked;
+    savePairing();
+    if (!pairingOn && unpaired.size) { unpaired.clear(); saveUnpaired(); }
+    if (els.libPairing) els.libPairing.checked = pairingOn;
+  });
+  scoped('set-import-files')?.addEventListener('click', () => els.libImportPhotos.click());
+  scoped('set-import-folder')?.addEventListener('click', () => els.libImport.click());
+  scoped('set-open-save')?.addEventListener('click', () => {
+    if (photos.length) openSave();
+    else toast(t('home.noPhotos'));
+  });
+  scoped('set-open-keys')?.addEventListener('click', openHelp);
+  scoped('set-cache')?.addEventListener('click', openCacheDialog);
 }
 
 /* ----------------------------------------------------------- onboarding */
@@ -8835,8 +9023,17 @@ function finishOnboarding({ go = true } = {}) {
 
 function bindShell() {
   if (els.btnSide) els.btnSide.addEventListener('click', () => setSidebar(!els.side.classList.contains('collapsed'), { persist: true }));
-  for (const b of [els.sideWs, els.btnSettings, els.mSettings]) b?.addEventListener('click', openSettings);
-  if (els.btnTheme) els.btnTheme.addEventListener('click', openSettings);
+  for (const b of [els.btnSettings, els.mSettings]) b?.addEventListener('click', () => openSettings('appearance'));
+  els.sideWs?.addEventListener('click', () => openSettings('workspace'));
+  for (const link of document.querySelectorAll('[data-tab="library"], [data-mtab="library"]')) {
+    link.addEventListener('click', () => {
+      if (state.view === 'library' && lib.stack.length) setLibCollection('all');
+    });
+  }
+  els.setNav?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-setsec]');
+    if (b) openSettings(b.dataset.setsec);
+  });
 
   els.homeWrap?.addEventListener('click', (e) => {
     const a = e.target.closest('[data-act]');

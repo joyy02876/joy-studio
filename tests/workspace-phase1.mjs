@@ -91,8 +91,8 @@ await poll(`document.querySelector('#joy-file-input')`, 20000);
 await wait(1200);
 
 const fresh = await ev(`({ nav: [...document.querySelectorAll('#lib-nav .lnav')].map(b => b.dataset.libview), empty: document.querySelector('#lib-grid .lib-empty')?.innerText || '', cards: document.querySelectorAll('#lib-grid .card').length, lang: document.documentElement.lang })`);
-ok('P1 nav has five collections', JSON.stringify(fresh.nav) === '["all","recent","trash","folders","edited"]', JSON.stringify(fresh.nav));
-ok('P2 fresh profile → empty Library state', fresh.cards === 0 && /empty/i.test(fresh.empty), JSON.stringify({ cards: fresh.cards }));
+ok('P1 nav has four collections', JSON.stringify(fresh.nav) === '["all","recent","trash","edited"]', JSON.stringify(fresh.nav));
+ok('P2 fresh profile → empty Library state', fresh.cards === 0 && /no library|import/i.test(fresh.empty), JSON.stringify({ cards: fresh.cards }));
 ok('P3 no trashed/VC/history seeded', (await LS('joy.trash.v1')) === null && (await LS('joy.vcopies.v1')) === null && (await LS('joy.hist.v1')) === null);
 
 await setFiles([DIR + 'IMG_2001.CR3', DIR + 'IMG_2001.JPG', DIR + 'mix39a.jpg', DIR + 'mix39b.jpg']);
