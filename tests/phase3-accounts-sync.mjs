@@ -13,7 +13,7 @@ const jwt = (payload) => `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u(payload)}
 const anonKey = jwt({ role: 'anon', iss: 'supabase', ref: 'mock' });
 const serviceKey = jwt({ role: 'service_role', iss: 'supabase', ref: 'mock' });
 
-const ver = await (await fetch('http://127.0.0.1:9223/json/version')).json();
+const ver = await (await fetch(`${process.env.JOY_CDP || 'http://127.0.0.1:9223'}/json/version`)).json();
 const bws = new WebSocket(ver.webSocketDebuggerUrl);
 let bid = 0; const bp = new Map();
 const bsend = (m, p = {}) => new Promise((res, rej) => { const i = ++bid; bp.set(i, { res, rej }); bws.send(JSON.stringify({ id: i, method: m, params: p })); });
@@ -21,7 +21,7 @@ bws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id 
 await new Promise((r) => bws.addEventListener('open', r));
 const ctx = (await bsend('Target.createBrowserContext', { disposeOnDetach: true })).browserContextId;
 const { targetId } = await bsend('Target.createTarget', { url: 'about:blank', browserContextId: ctx });
-const list = await (await fetch('http://127.0.0.1:9223/json')).json();
+const list = await (await fetch(`${process.env.JOY_CDP || 'http://127.0.0.1:9223'}/json`)).json();
 const page = list.find((t) => t.id === targetId);
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 let id = 0; const pend = new Map(); const errors = [];
