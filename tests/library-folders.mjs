@@ -27,7 +27,8 @@ const key = async (k, code, vk, extra = {}) => {
 let pass = 0; const fails = [];
 const ok = (n, c, x = '') => { if (c) { pass++; console.log('PASS', n); } else { fails.push(n); console.log('FAIL', n, x); } };
 
-await send('Page.navigate', { url: 'http://127.0.0.1:4173/index.html#/library' });
+const BASE = process.env.JOY_BASE || 'http://127.0.0.1:4173/index.html';
+await send('Page.navigate', { url: `${BASE}#/library` });
 await poll(`document.querySelector('#lib-grid .lib-empty') || document.querySelector('#lib-grid .card')`);
 
 const built = await ev(`(async () => {
