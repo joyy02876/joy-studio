@@ -1,14 +1,14 @@
 import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=49';
 import { createSlider } from './sliders.js?v=49';
 import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=49';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=49';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=51';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
 } from './library.js?v=49';
-import { createWheel } from './wheels.js?v=49';
+import { createWheel } from './wheels.js?v=52';
 import { CloudAccount } from './account.js?v=49';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
@@ -34,6 +34,15 @@ function gradeZero() {
 const IDENTITY_CURVE = [[0, 0], [0.25, 0.25], [0.5, 0.5], [0.75, 0.75], [1, 1]];
 const CURVE_CHANNELS = ['rgb', 'r', 'g', 'b'];
 const CURVE_COLORS = { rgb: '#4c9ffe', r: '#ff6b6b', g: '#57c76a', b: '#6ea8ff' };
+const CURVE_PRESETS = [
+  { id: 'linear', key: 'curve.p.linear' },
+  { id: 'soft', key: 'curve.p.soft', pts: [[0, 0.04], [0.25, 0.235], [0.5, 0.5], [0.75, 0.765], [1, 0.96]] },
+  { id: 'scurve', key: 'curve.p.scurve', pts: [[0, 0], [0.25, 0.17], [0.5, 0.5], [0.75, 0.83], [1, 1]] },
+  { id: 'low', key: 'curve.p.low', pts: [[0, 0.12], [0.5, 0.5], [1, 0.88]] },
+  { id: 'medium', key: 'curve.p.medium', pts: [[0, 0.06], [0.25, 0.2], [0.5, 0.5], [0.75, 0.8], [1, 0.94]] },
+  { id: 'high', key: 'curve.p.high', pts: [[0, 0], [0.2, 0.09], [0.5, 0.5], [0.8, 0.91], [1, 1]] },
+  { id: 'matte', key: 'curve.p.matte', pts: [[0, 0.13], [0.3, 0.33], [0.7, 0.7], [1, 0.9]] },
+];
 
 function identityCurve() {
   return IDENTITY_CURVE.map((p) => [p[0], p[1]]);
@@ -152,6 +161,7 @@ function newEdit() {
   return {
     exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
     temp: 0, tint: 0, vibrance: 0, saturation: 0, vignette: 0, grain: 0, bw: false,
+    wbMode: 'shot',
     hsl: hslZero(), grading: gradeZero(), curves: identityCurves(),
     crop: { x: 0, y: 0, w: 1, h: 1 },
   };
@@ -288,6 +298,7 @@ const els = {
   stageTools: $('#stage-tools'),
   canvas: $('#canvas'),
   canvasBefore: $('#canvas-before'),
+  holdBadge: $('#hold-badge'),
   canvasWrap: $('#canvas-wrap'),
   ba: $('#ba'),
   baLine: $('#ba-line'),
@@ -308,7 +319,6 @@ const els = {
   photoTitle: $('#photo-title'),
   photoMeta: $('#photo-meta'),
   filmstrip: $('#filmstrip'),
-  before: $('#btn-before'),
   reset: $('#btn-reset'),
   copyBtn: $('#btn-copy'),
   pasteBtn: $('#btn-paste'),
@@ -396,6 +406,7 @@ const state = {
   activeGrade: 'shadows',
   cropMode: false,
   compare: false,
+  wbPick: false,
   ba: 0.5,
   guide: 'thirds',
   cropAspect: 0,
@@ -815,6 +826,8 @@ let cloud = null;
 let libSearchTimer = 0;
 const imageCache = new Map();
 let syncing = false;
+let holdingOriginal = false;
+let wbSampleCache = { key: '', canvas: null };
 
 /* ----------------------------------------------------------- persistence */
 function readStore(key, fallback) {
@@ -846,6 +859,9 @@ function normalizeEdit(raw = {}) {
   const e = newEdit();
   for (const k of NUMERIC_KEYS) if (Number.isFinite(raw[k])) e[k] = raw[k];
   e.bw = !!raw.bw;
+  e.wbMode = ['shot', 'auto', 'custom'].includes(raw.wbMode)
+    ? raw.wbMode
+    : (e.temp !== 0 || e.tint !== 0 ? 'custom' : 'shot');
   e.curves = normCurves(raw.curves || (Array.isArray(raw.curve) ? { rgb: raw.curve } : null));
   e.crop = normCrop(raw.crop);
   if (raw.hsl) {
@@ -881,6 +897,7 @@ function applyEdit(target, source) {
   const next = normalizeEdit(source);
   for (const k of NUMERIC_KEYS) target[k] = next[k];
   target.bw = next.bw;
+  target.wbMode = next.wbMode;
   target.curves = next.curves;
   target.hsl = next.hsl;
   target.grading = next.grading;
@@ -1133,8 +1150,9 @@ function draw() {
   }
   fitCanvas(src);
   renderer.setParams(toGL(edit));
-  renderer.setBypass(false);
+  renderer.setBypass(holdingOriginal);
   renderer.render();
+  if (holdingOriginal) return;
   refreshCompare();
   refreshCurveHistogram();
   if (state.cropMode) layoutCrop();
@@ -1183,8 +1201,7 @@ function setCompare(on) {
   if (on && (state.cropMode || !state.current)) return;
   state.compare = !!on;
   els.compareBtn.classList.toggle('on', state.compare);
-  els.before.disabled = state.compare;
-  if (state.compare) state.ba = 0.5;
+  if (state.compare) { state.ba = 0.5; setWBPick(false); }
   syncStageMode();
   scheduleRender();
 }
@@ -1226,12 +1243,12 @@ function setCrop(on) {
     state.compare = false;
     state.cropAspect = 0;
     els.cropAspect.value = 'free';
+    setWBPick(false);
   }
   els.cropBtn.classList.toggle('on', state.cropMode);
   els.compareBtn.classList.remove('on');
   els.cropBar.hidden = !state.cropMode;
   els.cropUi.hidden = !state.cropMode;
-  els.before.disabled = state.cropMode || state.compare;
   els.ba.hidden = true;
   els.canvasBefore.hidden = true;
   saveSoon();
@@ -5754,6 +5771,9 @@ const MIX_SWATCH = {
   red: '#f24d4d', orange: '#f2994a', yellow: '#f2d24b', green: '#57c76a',
   aqua: '#3ecfcf', blue: '#4c9ffe', purple: '#9b7bf2', magenta: '#e35fd0',
 };
+const MIX_HUE = {
+  red: 0, orange: 30, yellow: 52, green: 120, aqua: 180, blue: 215, purple: 265, magenta: 320,
+};
 
 const PANEL_UI_KEY = 'joy.panelUI.v1';
 const panelUI = Object.assign({}, readStore(PANEL_UI_KEY, {}));
@@ -5961,6 +5981,8 @@ function buildCurveGroup(host = els.panelScroll) {
   g.body.innerHTML = `<div class="curve-tabs">${CURVE_CHANNELS.map((ch) =>
       `<button class="curve-tab${ch === curveChannel ? ' on' : ''}" data-ch="${ch}">${ch === 'rgb' ? 'RGB' : ch.toUpperCase()}</button>`).join('')}</div>
     <div class="curve-wrap"><canvas class="curve-cv" id="curve-cv"></canvas></div>
+    <div class="curve-presets" role="group" aria-label="${t('curve.presets')}">${CURVE_PRESETS.map((p) =>
+      `<button type="button" class="curve-preset" data-curve-preset="${p.id}" title="${t(p.key)}">${t(p.key)}</button>`).join('')}</div>
     <div class="tiny-note">${t('curve.hint')}</div>`;
   host.append(g.el);
   curveCv = g.body.querySelector('.curve-cv');
@@ -5970,6 +5992,23 @@ function buildCurveGroup(host = els.panelScroll) {
   curveTabs.forEach((tab) => {
     tab.addEventListener('click', () => {
       curveChannel = tab.dataset.ch;
+      drawCurve();
+    });
+  });
+
+  g.body.querySelectorAll('.curve-preset').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (!state.current) return;
+      const def = CURVE_PRESETS.find((p) => p.id === b.dataset.curvePreset);
+      if (!def) return;
+      const before = cloneEdit(ensureEdit(state.current));
+      const ed = ensureEdit(state.current);
+      if (def.id === 'linear') ed.curves = identityCurves();
+      else ed.curves.rgb = def.pts.map((p) => [p[0], p[1]]);
+      curveChannel = 'rgb';
+      scheduleRender();
+      saveSoon();
+      commitHistory(state.current, 'hist.curve', before);
       drawCurve();
     });
   });
@@ -6093,6 +6132,8 @@ function syncGrade() {
   gradeWheel?.setState({ h: act.h, s: act.s });
   const read = $('#wheel-read');
   if (read) read.textContent = `${act.h}° · ${act.s}%`;
+  const name = $('#grade-name');
+  if (name) name.textContent = t(`grade.${state.activeGrade}`);
   els.panelScroll.querySelectorAll('.grade-tab').forEach((b) => {
     b.classList.toggle('on', b.dataset.grade === state.activeGrade);
   });
@@ -6111,6 +6152,7 @@ function buildMixer(host = els.panelScroll) {
       state.activeMix = chip.dataset.mix;
       body.querySelectorAll('.mix-chip').forEach((c) => c.classList.toggle('on', c === chip));
       syncMix();
+      paintMixGradients();
     });
   });
 
@@ -6134,15 +6176,22 @@ function buildMixer(host = els.panelScroll) {
     sat: mk('mixS', t('mix.sat'), 's', -100, 100),
     lum: mk('mixL', t('mix.lum'), 'l', -100, 100),
   };
+  for (const node of Object.values(mixSliders)) node.classList.add('mix-grad');
+  paintMixGradients();
 }
 
 function buildGrading() {
   const { el, body } = makePanelGroup('grading', t('panel.groups.grading'));
   body.innerHTML = `<div class="grade-tabs">${GRADES.map((g) =>
       `<button class="grade-tab" data-grade="${g}">${t(`grade.${g}`)}</button>`).join('')}</div>
-    <div class="grade-wheel-wrap">
-      <canvas class="grade-wheel" aria-label="${t('grade.wheelAria')}"></canvas>
-      <span class="wheel-read" id="wheel-read"></span>
+    <div class="grade-nav">
+      <button type="button" class="grade-arrow" id="grade-prev" title="${t('grade.prev')}" aria-label="${t('grade.prev')}">‹</button>
+      <div class="grade-wheel-wrap">
+        <canvas class="grade-wheel" aria-label="${t('grade.wheelAria')}"></canvas>
+        <span class="grade-name" id="grade-name"></span>
+        <span class="wheel-read" id="wheel-read"></span>
+      </div>
+      <button type="button" class="grade-arrow" id="grade-next" title="${t('grade.next')}" aria-label="${t('grade.next')}">›</button>
     </div>
     <div class="tiny-note">${t('grade.hint')}</div>`;
   els.panelScroll.append(el);
@@ -6166,6 +6215,28 @@ function buildGrading() {
       syncGrade();
     });
   });
+
+  const stepGrade = (d) => {
+    const i = GRADES.indexOf(state.activeGrade);
+    state.activeGrade = GRADES[(i + d + GRADES.length) % GRADES.length];
+    syncGrade();
+  };
+  body.querySelector('#grade-prev').addEventListener('click', () => stepGrade(-1));
+  body.querySelector('#grade-next').addEventListener('click', () => stepGrade(1));
+  let wheelAcc = 0;
+  let wheelStamp = 0;
+  body.querySelector('.grade-nav').addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    const now = performance.now();
+    if (now - wheelStamp < 240) return;
+    wheelAcc += e.deltaX;
+    if (Math.abs(wheelAcc) >= 36) {
+      stepGrade(wheelAcc > 0 ? 1 : -1);
+      wheelAcc = 0;
+      wheelStamp = now;
+    }
+  }, { passive: false });
 
   const mk = (key, label, min, max, def, format, onInput) => {
     const node = createSlider({ key, label, min, max, def, step: 1, format, onInput });
@@ -6192,6 +6263,185 @@ function buildGrading() {
       scheduleHistory(state.current, 'hist.grading');
     }),
   };
+}
+
+function paintMixGradients() {
+  if (!mixSliders) return;
+  const hue = MIX_HUE[state.activeMix] ?? 0;
+  const wrap = (h) => ((h % 360) + 360) % 360;
+  mixSliders.h.style.setProperty('--grad',
+    `linear-gradient(90deg, hsl(${wrap(hue - 43)} 85% 50%), hsl(${hue} 90% 50%), hsl(${wrap(hue + 43)} 85% 50%))`);
+  mixSliders.sat.style.setProperty('--grad',
+    `linear-gradient(90deg, hsl(${hue} 8% 46%), hsl(${hue} 95% 50%))`);
+  mixSliders.lum.style.setProperty('--grad',
+    `linear-gradient(90deg, #0b0b0d, hsl(${hue} 90% 50%) 52%, #f4f5f7)`);
+}
+
+function wbSampleCanvas() {
+  if (!currentImage) return null;
+  const key = `${state.current}:${currentImage.width}x${currentImage.height}`;
+  if (wbSampleCache.key === key && wbSampleCache.canvas) return wbSampleCache.canvas;
+  const k = Math.min(1, 1024 / Math.max(1, currentImage.width, currentImage.height));
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(currentImage.width * k));
+  cv.height = Math.max(1, Math.round(currentImage.height * k));
+  cv.getContext('2d', { willReadFrequently: true }).drawImage(currentImage, 0, 0, cv.width, cv.height);
+  wbSampleCache = { key, canvas: cv };
+  return cv;
+}
+
+/* Solve the shader's temperature/tint gains so the sampled colour becomes neutral. */
+function wbSolve(r, g, b) {
+  if (!(r > 1e-4 && g > 1e-4 && b > 1e-4)) return null;
+  const t = clamp((b - r) / (0.35 * (b + r)), -1, 1);
+  const k = (g / r) / (1 + 0.35 * t);
+  const u = clamp((k - 1) / (0.06 + 0.12 * k), -1, 1);
+  return { temp: Math.round(t * 100), tint: Math.round(u * 100) };
+}
+
+function wbApply(vals, mode, message) {
+  if (!state.current || !vals) return false;
+  const before = cloneEdit(ensureEdit(state.current));
+  const ed = ensureEdit(state.current);
+  ed.temp = clamp(vals.temp, -100, 100);
+  ed.tint = clamp(vals.tint, -100, 100);
+  ed.wbMode = mode;
+  sliderEls.get('temp')?.setValue(ed.temp);
+  sliderEls.get('tint')?.setValue(ed.tint);
+  commitHistory(state.current, 'hist.wb', before);
+  saveSoon();
+  syncWB();
+  scheduleRender();
+  if (message) toast(message);
+  return true;
+}
+
+function wbAsShot() {
+  if (!state.current) return;
+  const before = cloneEdit(ensureEdit(state.current));
+  const ed = ensureEdit(state.current);
+  ed.temp = 0;
+  ed.tint = 0;
+  ed.wbMode = 'shot';
+  sliderEls.get('temp')?.setValue(0);
+  sliderEls.get('tint')?.setValue(0);
+  commitHistory(state.current, 'hist.wb', before);
+  saveSoon();
+  syncWB();
+  scheduleRender();
+}
+
+function wbAuto() {
+  const cv = wbSampleCanvas();
+  if (!cv) return;
+  const data = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+  let sr = 0; let sg = 0; let sb = 0; let n = 0;
+  for (let i = 0; i < data.length; i += 4 * 19) {
+    const r = (data[i] / 255) ** 2.2;
+    const g = (data[i + 1] / 255) ** 2.2;
+    const b = (data[i + 2] / 255) ** 2.2;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (lum < 0.01 || lum > 0.95) continue;
+    sr += r; sg += g; sb += b; n += 1;
+  }
+  const vals = n ? wbSolve(sr / n, sg / n, sb / n) : null;
+  if (!vals) { toast(t('wb.pickFail')); return; }
+  wbApply(vals, 'auto', t('wb.autoDone'));
+}
+
+function wbPickAt(clientX, clientY) {
+  const cv = wbSampleCanvas();
+  if (!cv || !state.current) return;
+  const rect = els.canvas.getBoundingClientRect();
+  if (!rect.width) return;
+  const nx = clamp((clientX - rect.left) / rect.width, 0, 1);
+  const ny = clamp((clientY - rect.top) / rect.height, 0, 1);
+  const c = state.cropMode ? FULL_CROP : normCrop(ensureEdit(state.current).crop);
+  const cx = Math.round((c.x + nx * c.w) * (cv.width - 1));
+  const cy = Math.round((c.y + ny * c.h) * (cv.height - 1));
+  const x0 = clamp(cx - 2, 0, cv.width - 1);
+  const y0 = clamp(cy - 2, 0, cv.height - 1);
+  const w = Math.min(5, cv.width - x0);
+  const h = Math.min(5, cv.height - y0);
+  const px = cv.getContext('2d').getImageData(x0, y0, w, h).data;
+  let sr = 0; let sg = 0; let sb = 0; let n = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const r = (px[i] / 255) ** 2.2;
+    const g = (px[i + 1] / 255) ** 2.2;
+    const b = (px[i + 2] / 255) ** 2.2;
+    if (0.2126 * r + 0.7152 * g + 0.0722 * b < 0.005) continue;
+    sr += r; sg += g; sb += b; n += 1;
+  }
+  const vals = n ? wbSolve(sr / n, sg / n, sb / n) : null;
+  if (!vals) { toast(t('wb.pickFail')); return; }
+  wbApply(vals, 'custom', t('wb.pickDone'));
+}
+
+function setWBPick(on) {
+  const next = !!on && !!state.current && !state.cropMode && !state.compare;
+  if (state.wbPick === next) return;
+  state.wbPick = next;
+  els.canvasWrap.classList.toggle('picking-wb', next);
+  els.stage.classList.toggle('picking-wb', next);
+  syncWB();
+  if (next) toast(t('wb.pickOn'));
+}
+
+function syncWB() {
+  const mode = state.current ? ensureEdit(state.current).wbMode : 'shot';
+  document.querySelectorAll('.wb-mode').forEach((b) => {
+    b.classList.toggle('on', b.dataset.wb === mode);
+  });
+  const note = $('#wb-note');
+  if (note) {
+    const suffix = mode === 'auto' ? 'Auto' : mode === 'custom' ? 'Custom' : 'Shot';
+    note.textContent = t(`wb.note${suffix}`);
+  }
+  const pick = $('#wb-pick');
+  if (pick) pick.classList.toggle('on', state.wbPick);
+}
+
+const WB_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m13.5 5.5 5 5M4 20l4.6-1L20 7.5a2.12 2.12 0 0 0-3-3L5.6 15.4 4 20Z"/></svg>';
+
+function buildWB(host) {
+  const box = document.createElement('div');
+  box.className = 'wb-box';
+  box.innerHTML = `<div class="wb-modes" role="group" aria-label="${t('wb.modesAria')}">
+      <button type="button" class="wb-mode" data-wb="shot">${t('wb.asShot')}</button>
+      <button type="button" class="wb-mode" data-wb="auto">${t('wb.auto')}</button>
+      <button type="button" class="wb-mode" data-wb="custom">${t('wb.custom')}</button>
+      <button type="button" class="wb-pick" id="wb-pick" title="${t('wb.pick')}" aria-label="${t('wb.pick')}">${WB_ICON}</button>
+    </div>
+    <div class="tiny-note" id="wb-note"></div>`;
+  host.append(box);
+  box.querySelector('[data-wb="shot"]').addEventListener('click', wbAsShot);
+  box.querySelector('[data-wb="auto"]').addEventListener('click', wbAuto);
+  box.querySelector('[data-wb="custom"]').addEventListener('click', () => {
+    if (!state.current) return;
+    ensureEdit(state.current).wbMode = 'custom';
+    saveSoon();
+    syncWB();
+  });
+  $('#wb-pick').addEventListener('click', () => setWBPick(!state.wbPick));
+}
+
+function startHoldOriginal(e) {
+  if (state.view !== 'edit' || !state.current || state.cropMode || state.compare || state.wbPick) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  e.preventDefault();
+  holdingOriginal = true;
+  if (els.holdBadge) els.holdBadge.hidden = false;
+  els.stage.classList.add('holding-orig');
+  setBypass(true);
+  try { els.canvasWrap.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+}
+
+function endHoldOriginal() {
+  if (!holdingOriginal) return;
+  holdingOriginal = false;
+  if (els.holdBadge) els.holdBadge.hidden = true;
+  els.stage.classList.remove('holding-orig');
+  if (state.view === 'edit' && !state.compare && !state.cropMode) setBypass(false);
 }
 
 function buildPanel() {
@@ -6357,6 +6607,7 @@ function buildPanel() {
   };
   panelFor('light');
   const colorBody = panelFor('color');
+  buildWB(colorBody);
   buildCurveGroup();
   buildGrading();
   panelFor('effects');
@@ -6370,12 +6621,19 @@ function buildPanel() {
       format: spec.format || INT,
       onInput: (value) => {
         if (!state.current) return;
-        ensureEdit(state.current)[spec.key] = value;
+        const ed = ensureEdit(state.current);
+        ed[spec.key] = value;
+        if (spec.key === 'temp' || spec.key === 'tint') {
+          ed.wbMode = 'custom';
+          syncWB();
+        }
         scheduleRender();
         saveSoon();
         scheduleHistory(state.current, `slider.${spec.key}`);
       },
     });
+    if (spec.key === 'temp') el.classList.add('wb-grad', 'wb-temp');
+    if (spec.key === 'tint') el.classList.add('wb-grad', 'wb-tint');
     sliderEls.set(spec.key, el);
     host.append(el);
 
@@ -6405,6 +6663,7 @@ function syncPanel() {
   const edit = ensureEdit(state.current);
   for (const [key, el] of sliderEls) el.setValue(edit[key]);
   if (bwInput) bwInput.checked = !!edit.bw;
+  syncWB();
   syncMix();
   syncGrade();
   drawCurve();
@@ -6491,7 +6750,7 @@ async function enterEdit(id) {
   els.cropUi.hidden = true;
   els.ba.hidden = true;
   els.canvasBefore.hidden = true;
-  els.before.disabled = false;
+  setWBPick(false);
   els.cropAspect.value = 'free';
   syncStageMode();
   updateMeta(p);
@@ -8056,19 +8315,19 @@ function bindEvents() {
     openPhoto(item.dataset.id);
   });
 
-  els.before.addEventListener('pointerdown', (e) => {
-    if (state.compare || state.cropMode) return;
-    e.preventDefault();
-    els.before.classList.add('on');
-    els.before.setPointerCapture(e.pointerId);
-    setBypass(true);
+  els.canvasWrap.addEventListener('pointerdown', (e) => {
+    if (state.wbPick) {
+      e.preventDefault();
+      wbPickAt(e.clientX, e.clientY);
+      setWBPick(false);
+      return;
+    }
+    startHoldOriginal(e);
   });
-  for (const evt of ['pointerup', 'pointercancel', 'pointerleave']) {
-    els.before.addEventListener(evt, () => {
-      els.before.classList.remove('on');
-      if (!state.compare && !state.cropMode) setBypass(false);
-    });
+  for (const evt of ['pointerup', 'pointercancel']) {
+    els.canvasWrap.addEventListener(evt, endHoldOriginal);
   }
+  els.canvasWrap.addEventListener('lostpointercapture', endHoldOriginal);
 
   els.cropBtn.addEventListener('click', () => setCrop(!state.cropMode));
   els.compareBtn.addEventListener('click', () => setCompare(!state.compare));
@@ -8219,7 +8478,8 @@ function bindEvents() {
     }
     if (state.view === 'edit') {
       if (e.key === 'Escape') {
-        if (state.cropMode) setCrop(false);
+        if (state.wbPick) setWBPick(false);
+        else if (state.cropMode) setCrop(false);
         else if (state.compare) setCompare(false);
         else location.hash = '#/cull';
       } else if (e.key === 'ArrowRight') { e.preventDefault(); stepPhoto(1); }

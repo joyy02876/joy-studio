@@ -1,0 +1,67 @@
+const BASE = process.env.JOY_BASE || 'http://127.0.0.1:4173/index.html';
+const ver = await (await fetch('http://127.0.0.1:9223/json/version')).json();
+const bws = new WebSocket(ver.webSocketDebuggerUrl);
+let bid = 0; const bp = new Map();
+const bsend = (m, p = {}) => new Promise((res, rej) => { const i = ++bid; bp.set(i, { res, rej }); bws.send(JSON.stringify({ id: i, method: m, params: p })); });
+bws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && bp.has(m.id)) { const p = bp.get(m.id); bp.delete(m.id); m.error ? p.rej(new Error(JSON.stringify(m.error))) : p.res(m.result); } });
+await new Promise((r) => bws.addEventListener('open', r));
+const ctx = (await bsend('Target.createBrowserContext', { disposeOnDetach: true })).browserContextId;
+const { targetId } = await bsend('Target.createTarget', { url: 'about:blank', browserContextId: ctx });
+const list = await (await fetch('http://127.0.0.1:9223/json')).json();
+const page = list.find((t) => t.id === targetId);
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+let id = 0; const pend = new Map(); const errors = [];
+const send = (m, p = {}) => new Promise((res, rej) => { const i = ++id; pend.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method: m, params: p })); });
+ws.addEventListener('message', (e) => {
+  const m = JSON.parse(e.data);
+  if (m.id && pend.has(m.id)) { const p = pend.get(m.id); pend.delete(m.id); m.error ? p.rej(new Error(JSON.stringify(m.error))) : p.res(m.result); }
+  else if (m.method === 'Runtime.exceptionThrown') errors.push('EXC ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
+  else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push('ERR ' + m.params.args.map((a) => a.value || a.description).join(' '));
+});
+await new Promise((r) => ws.addEventListener('open', r));
+await send('Runtime.enable'); await send('Page.enable'); await send('DOM.enable');
+await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const ev = async (x) => { const r = await send('Runtime.evaluate', { expression: x, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+const poll = async (e, ms = 30000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await ev(e).catch(() => false); if (v) return v; await wait(200); } throw new Error('poll ' + e); };
+const canvasSum = () => ev(`(() => { const c = document.getElementById('canvas'); const d = document.createElement('canvas'); d.width = 48; d.height = 48; const x = d.getContext('2d'); x.drawImage(c, 0, 0, 48, 48); const p = x.getImageData(0, 0, 48, 48).data; let s = 0; for (let i = 0; i < p.length; i += 4) s += p[i] * 3 + p[i + 1] * 5 + p[i + 2]; return s; })()`);
+let pass = 0; const fails = [];
+const ok = (n, c, x = '') => { if (c) { pass++; console.log('PASS', n); } else { fails.push(n); console.log('FAIL', n, x); } };
+
+await send('Page.navigate', { url: `${BASE}?skipintro=1#/library` });
+await poll(`!!document.getElementById('joy-file-input')`, 30000);
+const { root } = await send('DOM.getDocument', { depth: -1, pierce: true });
+const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#joy-file-input' });
+await send('DOM.setFileInputFiles', { files: ['/tmp/joy_imports/IMG_2001.CR3'], nodeId });
+await poll(`document.querySelectorAll('#lib-grid .lib-loose').length >= 1`, 120000);
+const meta = await ev(`(() => { const el = document.querySelector('#lib-grid .lib-loose'); return el ? el.textContent.trim().slice(0, 80) : ''; })()`);
+await ev(`document.querySelector('#lib-grid .lib-loose').click()`);
+await wait(400);
+await ev(`location.hash = '#/edit'`);
+await poll(`!document.getElementById('view-edit').hidden && !!document.querySelector('.slider[data-key=exposure]')`, 30000);
+await wait(1500);
+const dims = await ev(`({ w: document.getElementById('canvas').width, h: document.getElementById('canvas').height })`);
+ok('RAW file opens in Develop', dims.w > 100 && dims.h > 100, JSON.stringify({ meta, dims }));
+for (let i = 0; i < 16; i++) {
+  await ev(`document.querySelector('.slider[data-key="exposure"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }))`);
+}
+await wait(800);
+const editedSum = await canvasSum();
+const editsBefore = await ev(`localStorage.getItem('joy.edits.v1')`);
+const rect = await ev(`(() => { const r = document.getElementById('canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', buttons: 1, clickCount: 1 });
+await wait(400);
+const held = await ev(`({ cls: document.getElementById('stage').classList.contains('holding-orig'), badge: !document.getElementById('hold-badge').hidden })`);
+const heldSum = await canvasSum();
+const editsDuring = await ev(`localStorage.getItem('joy.edits.v1')`);
+await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', buttons: 0, clickCount: 1 });
+await wait(500);
+const releasedSum = await canvasSum();
+const editsAfter = await ev(`localStorage.getItem('joy.edits.v1')`);
+ok('RAW hold-to-original visibly changes the render', held.cls && held.badge && heldSum !== editedSum, `${editedSum} vs ${heldSum}`);
+ok('RAW release restores the edited render', releasedSum === editedSum, `${releasedSum}/${editedSum}`);
+ok('RAW hold never mutates the edit state', editsBefore === editsDuring && editsBefore === editsAfter, `${editsBefore === editsDuring}/${editsBefore === editsAfter}`);
+ok('no console errors', errors.filter((e) => !/favicon|net::ERR_|Failed to load resource/i.test(e)).length === 0, errors.slice(0, 5).join(' | '));
+console.log(`\n${pass} passed, ${fails.length} failed`);
+await bsend('Target.disposeBrowserContext', { browserContextId: ctx });
+process.exit(fails.length ? 1 : 0);

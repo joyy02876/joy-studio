@@ -8,6 +8,7 @@ export function createWheel(canvas, onChange) {
   let dragging = false;
   let lastTap = 0;
   let ro = null;
+  let ready = false;
 
   function draw() {
     const R = size / 2 - 3;
@@ -58,11 +59,12 @@ export function createWheel(canvas, onChange) {
   function layout() {
     const rect = canvas.getBoundingClientRect();
     const next = Math.round(rect.width) || size;
-    if (next === size && canvas.width) { draw(); return; }
+    if (next === size && ready) { draw(); return; }
     size = next;
     canvas.width = Math.round(size * dpr);
     canvas.height = Math.round(size * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ready = true;
     draw();
   }
 
