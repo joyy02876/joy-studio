@@ -52,13 +52,12 @@ const IDENTITY_CURVE = [[0, 0], [0.25, 0.25], [0.5, 0.5], [0.75, 0.75], [1, 1]];
 const CURVE_CHANNELS = ['rgb', 'r', 'g', 'b'];
 const CURVE_COLORS = { rgb: '#4c9ffe', r: '#ff6b6b', g: '#57c76a', b: '#6ea8ff' };
 const CURVE_PRESETS = [
-  { id: 'linear', key: 'curve.p.linear' },
-  { id: 'soft', key: 'curve.p.soft', pts: [[0, 0.04], [0.25, 0.235], [0.5, 0.5], [0.75, 0.765], [1, 0.96]] },
-  { id: 'scurve', key: 'curve.p.scurve', pts: [[0, 0], [0.25, 0.17], [0.5, 0.5], [0.75, 0.83], [1, 1]] },
-  { id: 'low', key: 'curve.p.low', pts: [[0, 0.12], [0.5, 0.5], [1, 0.88]] },
-  { id: 'medium', key: 'curve.p.medium', pts: [[0, 0.06], [0.25, 0.2], [0.5, 0.5], [0.75, 0.8], [1, 0.94]] },
-  { id: 'high', key: 'curve.p.high', pts: [[0, 0], [0.2, 0.09], [0.5, 0.5], [0.8, 0.91], [1, 1]] },
-  { id: 'matte', key: 'curve.p.matte', pts: [[0, 0.13], [0.3, 0.33], [0.7, 0.7], [1, 0.9]] },
+  { id: 'soft', key: 'curve.p.soft', pts: [[0, 0.025], [0.25, 0.225], [0.5, 0.5], [0.75, 0.775], [1, 0.975]] },
+  { id: 'scurve', key: 'curve.p.scurve', pts: [[0, 0], [0.25, 0.11], [0.5, 0.5], [0.75, 0.89], [1, 1]] },
+  { id: 'low', key: 'curve.p.low', pts: [[0, 0.11], [0.25, 0.36], [0.5, 0.5], [0.75, 0.64], [1, 0.89]] },
+  { id: 'medium', key: 'curve.p.medium', pts: [[0, 0.045], [0.25, 0.17], [0.5, 0.5], [0.75, 0.83], [1, 0.955]] },
+  { id: 'high', key: 'curve.p.high', pts: [[0, 0], [0.2, 0.06], [0.5, 0.5], [0.8, 0.94], [1, 1]] },
+  { id: 'matte', key: 'curve.p.matte', pts: [[0, 0.19], [0.3, 0.37], [0.7, 0.68], [1, 0.84]] },
 ];
 
 function identityCurve() {
@@ -1114,11 +1113,27 @@ function updateStatus() {
   els.status.textContent = t('status.previews', { n: readyCount(), total: photos.length });
 }
 
-function toast(message) {
-  els.toast.textContent = message;
-  els.toast.classList.add('show');
+function toast(message, ms = 2100, action = null) {
   clearTimeout(toast.timer);
-  toast.timer = window.setTimeout(() => els.toast.classList.remove('show'), 2100);
+  els.toast.textContent = '';
+  const text = document.createElement('span');
+  text.textContent = message;
+  els.toast.append(text);
+  if (action && action.label) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-act';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => {
+      clearTimeout(toast.timer);
+      els.toast.classList.remove('show');
+      action.onClick?.();
+    });
+    els.toast.append(btn);
+  }
+  els.toast.classList.toggle('has-act', !!(action && action.label));
+  els.toast.classList.add('show');
+  toast.timer = window.setTimeout(() => els.toast.classList.remove('show'), ms);
 }
 
 function downloadBlob(blob, name) {
@@ -1959,7 +1974,7 @@ function focusedId() {
 function requestDeleteCurrent() {
   const id = focusedId();
   if (!id) return;
-  openCullDelete([id]);
+  softDeletePhotos([`p:${id}`]);
 }
 
 function openCullDelete(ids, opts = {}) {
@@ -1987,9 +2002,8 @@ function openCullDelete(ids, opts = {}) {
 
   $('#cd-cancel').onclick = closeModal;
   $('#cd-remove').onclick = () => {
-    for (const p of list) removeFromCull(p.id, { quiet: true, recoverable: true });
     closeModal();
-    toast(list.length === 1 ? t('del.doneOne') : t('del.done', { n: list.length }), 3200);
+    softDeletePhotos(list.map((p) => `p:${p.id}`));
   };
 }
 
@@ -2852,15 +2866,16 @@ function renderTrashView() {
   els.libGrid.innerHTML = list.map(trashCard).join('');
 }
 
-async function restorePhoto(id) {
+async function restorePhoto(id, { quiet = false } = {}) {
   let rec = null;
   try { rec = await getLocal(id); } catch { /* ignore */ }
   delete trash[id];
   saveTrash();
   if (!rec) {
+    if (quiet) return false;
     toast(t('trash.missing'), 3600);
     showLibrary();
-    return;
+    return false;
   }
   try {
     const p = hydrateLocal(rec);
@@ -2872,12 +2887,17 @@ async function restorePhoto(id) {
     resort();
     buildFilmstrip();
     updateStatus();
-    showLibrary();
-    toast(t('trash.restored'), 2200);
+    if (!quiet) {
+      showLibrary();
+      toast(t('trash.restored'), 2200);
+    }
+    return true;
   } catch (err) {
     console.warn('Restore failed', err);
+    if (quiet) return false;
     toast(t('trash.missing'), 3600);
     showLibrary();
+    return false;
   }
 }
 
@@ -3847,7 +3867,7 @@ function photoContextMenu(key, x, y) {
     { sep: true },
     { label: t('lib.reveal'), run: () => revealInfo(key) },
     { label: isLoose ? t('lib.removeBrowser') : t('lib.removeLib'), run: () => removeSelected(keys) },
-    { label: t('lib.deleteBrowser'), danger: true, run: () => deleteSelected(keys) },
+    { label: t('lib.deleteBrowser'), danger: true, run: () => softDeletePhotos(keys) },
   );
   openCtxMenu(x, y, items);
 }
@@ -4229,6 +4249,110 @@ async function removeSelected(keys) {
   updateStatus();
   renderLibrary();
   toast(files && !loose ? tN('lib.hiddenN', files) : loose ? tN('lib.trashedN', loose) : tN('lib.removedN', loose + files), 3800);
+}
+
+/* Ordinary delete: immediate, recoverable, undoable. Imported browser copies
+   move to Recently Deleted; folder files are only unlinked from JOY. Nothing
+   here ever touches a file on disk. */
+async function softDeletePhotos(keys) {
+  const ids = keys.filter((k) => k.startsWith('p:')).map((k) => k.slice(2));
+  const fileNames = keys.filter((k) => k.startsWith('f:')).map((k) => k.slice(2));
+  const undo = [];
+  let trashed = 0;
+  let hidden = 0;
+  let removed = 0;
+  for (const name of fileNames) {
+    const k = hiddenKey(name);
+    if (!k) continue;
+    libHidden[k] = Date.now();
+    undo.push(() => { delete libHidden[k]; });
+    hidden += 1;
+  }
+  if (hidden) saveLibHidden();
+  for (const id of ids) {
+    const p = photoById(id);
+    if (!p) continue;
+    if (isTrashable(p)) {
+      if (trashPhoto(id)) {
+        undo.push(() => restorePhoto(id, { quiet: true }));
+        trashed += 1;
+      }
+    } else if (p.virtualOf) {
+      const baseId = p.virtualOf;
+      const list = vcopies[baseId] || [];
+      const at = list.findIndex((v) => v.id === p.vcId);
+      const saved = at >= 0 ? list.splice(at, 1)[0] : null;
+      if (!list.length) delete vcopies[baseId];
+      saveVcopies();
+      removePhotosFromMemory([id], { revoke: false });
+      undo.push(() => {
+        if (saved) { if (!vcopies[baseId]) vcopies[baseId] = []; vcopies[baseId].push(saved); saveVcopies(); }
+        if (!photoById(id)) photos.push(p);
+      });
+      removed += 1;
+    } else {
+      // Folder / project photograph: unlink from JOY only. Keep edits, history
+      // and cull marks so Undo restores the exact state.
+      const mark = {
+        label: cull.labels[id],
+        rejected: cull.rejects.has(id),
+        stages: cull.stages.map((st) => st.has(id)),
+        hiddenKey: p.handle ? hiddenKey(p.file || '') : '',
+      };
+      removePhotosFromMemory([id]);
+      if (mark.hiddenKey) { libHidden[mark.hiddenKey] = Date.now(); saveLibHidden(); }
+      undo.push(() => {
+        if (mark.hiddenKey) { delete libHidden[mark.hiddenKey]; saveLibHidden(); }
+        if (!photoById(id)) photos.push(p);
+        if (mark.label !== undefined) cull.labels[id] = mark.label;
+        if (mark.rejected) cull.rejects.add(id);
+        mark.stages.forEach((on, i) => { if (on && cull.stages[i]) cull.stages[i].add(id); });
+      });
+      removed += 1;
+    }
+  }
+  const total = trashed + hidden + removed;
+  if (!total) return;
+
+  const refresh = () => {
+    lib.sel.clear();
+    resort();
+    persistCull();
+    renderStages();
+    buildFilmstrip();
+    updateStatus();
+    updateEditTab();
+    if (state.view === 'library') {
+      if (lib.stack.length && hidden) loadFolderContents();
+      else renderLibrary();
+    } else if (state.view === 'cull') {
+      cull.cursor = Math.min(cull.cursor, Math.max(0, currentList().length - 1));
+      if (cull.view === 'viewer') {
+        if (!currentList().length) closeViewer();
+        else renderViewer();
+      } else renderGrid();
+      updateToolbar();
+    } else if (state.view === 'edit') {
+      if (state.current && !photoById(state.current)) {
+        const next = photos[0];
+        if (next) location.replace(`#/edit/${next.id}`);
+        else location.hash = '#/library';
+      }
+    }
+  };
+  refresh();
+
+  const msg = hidden && !trashed && !removed
+    ? tN('lib.hiddenN', hidden)
+    : tN('lib.deleteToastN', total);
+  toast(msg, 8000, {
+    label: t('lib.undo'),
+    onClick: async () => {
+      for (const fn of undo.reverse()) await fn();
+      refresh();
+      toast(tN('lib.restoredN', total), 2400);
+    },
+  });
 }
 
 async function deleteSelected(keys) {
@@ -6215,7 +6339,7 @@ function buildCurveGroup(host = els.panelScroll) {
   const g = makePanelGroup('curve', t('panel.groups.curve'),
     `<button class="mini grp-act" id="curve-reset">${t('curve.reset')}</button>`);
   g.body.innerHTML = `<div class="curve-tabs">${CURVE_CHANNELS.map((ch) =>
-      `<button class="curve-tab${ch === curveChannel ? ' on' : ''}" data-ch="${ch}">${ch === 'rgb' ? 'RGB' : ch.toUpperCase()}</button>`).join('')}</div>
+      `<button class="curve-tab${ch === curveChannel ? ' on' : ''}" data-ch="${ch}" title="${esc(ch === 'rgb' ? t('curve.whiteTitle') : ch.toUpperCase())}">${esc(ch === 'rgb' ? t('curve.white') : ch.toUpperCase())}</button>`).join('')}</div>
     <div class="curve-wrap"><canvas class="curve-cv" id="curve-cv"></canvas></div>
     <div class="curve-presets" role="group" aria-label="${t('curve.presets')}">${CURVE_PRESETS.map((p) =>
       `<button type="button" class="curve-preset" data-curve-preset="${p.id}" title="${t(p.key)}">${t(p.key)}</button>`).join('')}</div>
@@ -6239,8 +6363,7 @@ function buildCurveGroup(host = els.panelScroll) {
       if (!def) return;
       const before = cloneEdit(ensureEdit(state.current));
       const ed = ensureEdit(state.current);
-      if (def.id === 'linear') ed.curves = identityCurves();
-      else ed.curves.rgb = def.pts.map((p) => [p[0], p[1]]);
+      ed.curves.rgb = def.pts.map((p) => [p[0], p[1]]);
       curveChannel = 'rgb';
       scheduleRender();
       saveSoon();
@@ -6351,6 +6474,11 @@ function syncMix() {
 function setGrade(dim, value) {
   if (!state.current) return;
   ensureEdit(state.current).grading[state.activeGrade][dim] = value;
+  if (dim === 'h' && gradeSliders) {
+    const gh = ((value % 360) + 360) % 360;
+    gradeSliders.sat.style.setProperty('--grad', `linear-gradient(90deg, hsl(${gh} 8% 46%), hsl(${gh} 95% 50%))`);
+    gradeSliders.lum.style.setProperty('--grad', `linear-gradient(90deg, #0b0b0d, hsl(${gh} 85% 50%) 52%, #f5f5f7)`);
+  }
   scheduleRender();
   saveSoon();
   scheduleHistory(state.current, 'hist.grading');
@@ -6370,6 +6498,12 @@ function syncGrade() {
   if (read) read.textContent = `${act.h}° · ${act.s}%`;
   const name = $('#grade-name');
   if (name) name.textContent = t(`grade.${state.activeGrade}`);
+  gradeSliders.h.classList.add('grade-grad');
+  gradeSliders.sat.classList.add('grade-grad');
+  gradeSliders.lum.classList.add('grade-grad');
+  const gh = ((act.h % 360) + 360) % 360;
+  gradeSliders.sat.style.setProperty('--grad', `linear-gradient(90deg, hsl(${gh} 8% 46%), hsl(${gh} 95% 50%))`);
+  gradeSliders.lum.style.setProperty('--grad', `linear-gradient(90deg, #0b0b0d, hsl(${gh} 85% 50%) 52%, #f5f5f7)`);
   els.panelScroll.querySelectorAll('.grade-tab').forEach((b) => {
     b.classList.toggle('on', b.dataset.grade === state.activeGrade);
   });
@@ -6499,6 +6633,22 @@ function buildGrading() {
       scheduleHistory(state.current, 'hist.grading');
     }),
   };
+  paintGradeGradients();
+}
+
+const TONAL_GRAD_KEYS = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'];
+function paintGradeGradients() {
+  if (!gradeSliders) return;
+  const h = ((gradeSliders.h.getValue?.() ?? 0) + 360) % 360;
+  gradeSliders.h.classList.add('grade-grad');
+  gradeSliders.sat.classList.add('grade-grad');
+  gradeSliders.lum.classList.add('grade-grad');
+  gradeSliders.h.style.setProperty('--grad',
+    'linear-gradient(90deg, #ff3b30 0%, #ffcc00 17%, #34c759 33%, #32ade6 50%, #3f5bff 64%, #af52de 80%, #ff2d95 92%, #ff3b30 100%)');
+  gradeSliders.sat.style.setProperty('--grad',
+    `linear-gradient(90deg, hsl(${h} 8% 46%), hsl(${h} 95% 50%))`);
+  gradeSliders.lum.style.setProperty('--grad',
+    `linear-gradient(90deg, #0b0b0d, hsl(${h} 85% 50%) 52%, #f5f5f7)`);
 }
 
 function paintMixGradients() {
@@ -6880,6 +7030,7 @@ function buildPanel() {
     });
     if (spec.key === 'temp') el.classList.add('wb-grad', 'wb-temp');
     if (spec.key === 'tint') el.classList.add('wb-grad', 'wb-tint');
+    if (TONAL_GRAD_KEYS.includes(spec.key)) el.classList.add('tone-grad', `tone-${spec.key}`);
     if (spec.key === 'rotate') el.classList.add('rotate-slider');
     sliderEls.set(spec.key, el);
     host.append(el);
@@ -6982,8 +7133,7 @@ function setTabs(view) {
   for (const el of document.querySelectorAll('[data-mtab]')) {
     el.classList.toggle('active', el.dataset.mtab === view);
   }
-  els.libTab.classList.toggle('active', view === 'library' || view === 'cull');
-  els.editTab.classList.toggle('active', view === 'edit');
+  els.editTab?.classList.toggle('active', view === 'edit');
   updateEditTab();
 }
 
@@ -8267,7 +8417,7 @@ function bindEvents() {
   els.libSelMove.addEventListener('click', () => moveSelected([...lib.sel]));
   els.libSelExport.addEventListener('click', () => exportSelected([...lib.sel]));
   els.libSelRemove.addEventListener('click', () => removeSelected([...lib.sel]));
-  els.libSelDel.addEventListener('click', () => deleteSelected([...lib.sel]));
+  els.libSelDel.addEventListener('click', () => softDeletePhotos([...lib.sel]));
   els.libSearch.addEventListener('input', () => {
     clearTimeout(libSearchTimer);
     libSearchTimer = window.setTimeout(renderLibrary, 140);
@@ -8818,7 +8968,7 @@ function bindEvents() {
     if (state.view === 'library') {
       if (e.key === ' ') { e.preventDefault(); openQuickLook(); }
       else if (e.key === 'Escape' && lib.sel.size) { lib.sel.clear(); renderLibrary(); }
-      else if (e.key === 'Delete' && lib.sel.size) { e.preventDefault(); deleteSelected([...lib.sel]); }
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && lib.sel.size) { e.preventDefault(); softDeletePhotos([...lib.sel]); }
       return;
     }
     if (state.view === 'edit') {
@@ -8875,7 +9025,7 @@ function gridKey(e, list) {
     togglePin(list[cull.cursor].id);
   } else if (k === 'v' || k === 'V') {
     openPin();
-  } else if (k === 'Delete') {
+  } else if (k === 'Delete' || k === 'Backspace') {
     e.preventDefault();
     requestDeleteCurrent();
   } else if (k === 'f' || k === 'F') {
@@ -8935,7 +9085,7 @@ function viewerKey(e, list) {
     if (idx.length === 1) togglePin(list[idx[0]].id);
   } else if (k === 'v' || k === 'V') {
     openPin();
-  } else if (k === 'Delete') {
+  } else if (k === 'Delete' || k === 'Backspace') {
     e.preventDefault();
     requestDeleteCurrent();
   } else if (k === 'f' || k === 'F') {
@@ -8958,6 +9108,11 @@ function route() {
   if (hash.startsWith('#/home')) {
     els.viewer.hidden = true;
     showHome();
+    return;
+  }
+  if (hash.startsWith('#/cull')) {
+    els.viewer.hidden = true;
+    showCull();
     return;
   }
   if (hash.startsWith('#/presets')) {
@@ -9021,14 +9176,49 @@ function route() {
    ======================================================================== */
 
 const THEME_KEY = 'joy.theme.v1';
+const MODE_KEY = 'joy.mode.v1';
+const CANVASBG_KEY = 'joy.canvasbg.v1';
 const SIDEBAR_KEY = 'joy.sidebar.v1';
 const WSNAME_KEY = 'joy.wsname.v1';
 const OB_KEY = 'joy.onboard.v1';
 const THEMES = ['atelier', 'studio', 'darkroom'];
-const THEME_COLORS = { atelier: '#F4F0E8', studio: '#0b0c0e', darkroom: '#121110' };
+const MODES = ['light', 'dark', 'system'];
+const CANVAS_BGS = ['dark', 'light', 'grey'];
+const THEME_COLORS = {
+  atelier: { light: '#F4F0E8', dark: '#17130F' },
+  studio: { light: '#EEF1F6', dark: '#0b0c0e' },
+  darkroom: { light: '#EFEAE2', dark: '#121110' },
+};
+const darkMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
 const currentTheme = () => (THEMES.includes(document.documentElement.dataset.theme)
   ? document.documentElement.dataset.theme : 'atelier');
+
+function readPref(key, fallback) {
+  try {
+    let v = JSON.parse(localStorage.getItem(key) || 'null');
+    if (typeof v !== 'string') v = localStorage.getItem(key);
+    return typeof v === 'string' ? v : fallback;
+  } catch { return fallback; }
+}
+
+const modePref = () => {
+  const v = readPref(MODE_KEY, 'system');
+  return MODES.includes(v) ? v : 'system';
+};
+const resolvedMode = (pref = modePref()) => (pref === 'dark' || (pref === 'system' && !!darkMq?.matches) ? 'dark' : 'light');
+const currentMode = () => resolvedMode();
+const currentCanvasBg = () => {
+  const v = document.documentElement.dataset.canvas || readPref(CANVASBG_KEY, 'dark');
+  return CANVAS_BGS.includes(v) ? v : 'dark';
+};
+
+function syncMetaColor() {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  const map = THEME_COLORS[currentTheme()] || THEME_COLORS.atelier;
+  const mode = document.documentElement.dataset.mode === 'dark' ? 'dark' : 'light';
+  if (meta) meta.setAttribute('content', map[mode]);
+}
 
 function applyTheme(name, { persist = true } = {}) {
   const theme = THEMES.includes(name) ? name : 'atelier';
@@ -9039,8 +9229,7 @@ function applyTheme(name, { persist = true } = {}) {
     clearTimeout(applyTheme._fade);
     applyTheme._fade = setTimeout(() => document.documentElement.classList.remove('theme-fade'), 420);
   }
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
+  syncMetaColor();
   if (persist) { try { localStorage.setItem(THEME_KEY, JSON.stringify(theme)); } catch { /* private mode */ } }
   if (persist) cloud?.scheduleSync();
   for (const c of document.querySelectorAll('[data-theme-choice]')) {
@@ -9048,6 +9237,29 @@ function applyTheme(name, { persist = true } = {}) {
     c.setAttribute('aria-pressed', String(c.dataset.themeChoice === theme));
   }
 }
+
+function applyMode(pref, { persist = true } = {}) {
+  const p = MODES.includes(pref) ? pref : 'system';
+  document.documentElement.dataset.mode = resolvedMode(p);
+  syncMetaColor();
+  if (persist) { try { localStorage.setItem(MODE_KEY, JSON.stringify(p)); } catch { /* private mode */ } }
+  for (const c of document.querySelectorAll('[data-mode-choice]')) {
+    c.classList.toggle('on', c.dataset.modeChoice === p);
+    c.setAttribute('aria-pressed', String(c.dataset.modeChoice === p));
+  }
+}
+
+function applyCanvasBg(bg, { persist = true } = {}) {
+  const v = CANVAS_BGS.includes(bg) ? bg : 'dark';
+  document.documentElement.dataset.canvas = v;
+  if (persist) { try { localStorage.setItem(CANVASBG_KEY, JSON.stringify(v)); } catch { /* private mode */ } }
+  for (const c of document.querySelectorAll('[data-canvas-choice]')) {
+    c.classList.toggle('on', c.dataset.canvasChoice === v);
+    c.setAttribute('aria-pressed', String(c.dataset.canvasChoice === v));
+  }
+}
+
+darkMq?.addEventListener?.('change', () => { if (modePref() === 'system') applyMode('system', { persist: false }); });
 
 function setSidebar(collapsed, { persist = false } = {}) {
   els.side.classList.toggle('collapsed', !!collapsed);
@@ -9596,6 +9808,22 @@ function renderSettingsPane() {
         <p class="set-lead">${esc(t('settings.appearanceNote'))}</p>
         <div class="set-themes" id="set-themes">${themeCardHTML(currentTheme())}</div>
       </div>
+      <div class="set-group">
+        <h4>${esc(t('settings.displayMode'))}</h4>
+        <p class="set-lead">${esc(t('settings.displayModeNote'))}</p>
+        <div class="set-seg" id="set-modes" role="group" aria-label="${esc(t('settings.displayMode'))}">
+          ${[['light', 'settings.modeLight'], ['dark', 'settings.modeDark'], ['system', 'settings.modeSystem']].map(([id, key]) =>
+            `<button type="button" class="seg-btn${modePref() === id ? ' on' : ''}" data-mode-choice="${id}" aria-pressed="${modePref() === id}">${esc(t(key))}</button>`).join('')}
+        </div>
+      </div>
+      <div class="set-group">
+        <h4>${esc(t('settings.canvasBg'))}</h4>
+        <p class="set-lead">${esc(t('settings.canvasBgNote'))}</p>
+        <div class="set-seg" id="set-canvas" role="group" aria-label="${esc(t('settings.canvasBg'))}">
+          ${[['dark', 'settings.canvasDark', '#0b0b0c'], ['grey', 'settings.canvasGrey', '#6e6e6e'], ['light', 'settings.canvasLight', '#f2f2f0']].map(([id, key, sw]) =>
+            `<button type="button" class="seg-btn canvas-opt${currentCanvasBg() === id ? ' on' : ''}" data-canvas-choice="${id}" aria-pressed="${currentCanvasBg() === id}"><i style="background:${sw}"></i>${esc(t(key))}</button>`).join('')}
+        </div>
+      </div>
       ${back}`,
     workspace: `
       <div class="set-group">
@@ -9659,6 +9887,12 @@ function bindSettingsPane() {
   const pane = els.setPane;
   if (!pane) return;
   bindThemeChoices(pane);
+  for (const b of pane.querySelectorAll('[data-mode-choice]')) {
+    b.addEventListener('click', () => applyMode(b.dataset.modeChoice));
+  }
+  for (const b of pane.querySelectorAll('[data-canvas-choice]')) {
+    b.addEventListener('click', () => applyCanvasBg(b.dataset.canvasChoice));
+  }
   for (const b of pane.querySelectorAll('[data-set-back]')) b.addEventListener('click', settingsBack);
   const scoped = (id) => pane.querySelector(`#${id}`);
   const saveName = () => {
@@ -10066,6 +10300,8 @@ function bindShell() {
 async function init() {
   applyI18n(document);
   applyTheme(document.documentElement.dataset.theme || 'atelier', { persist: false });
+  applyMode(modePref(), { persist: false });
+  applyCanvasBg(readPref(CANVASBG_KEY, 'dark'), { persist: false });
   setWsName(wsNameStored());
   try { setSidebar(localStorage.getItem(SIDEBAR_KEY) === '1'); } catch { /* ignore */ }
   bindShell();

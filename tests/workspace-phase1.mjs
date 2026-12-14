@@ -159,7 +159,7 @@ ok('P14 Cmd+Shift+Z redoes the edit', !!eA && eA.exposure > 0, JSON.stringify(eA
 await clickSel('#btn-copy');
 await poll(`document.querySelector('#cp-groups')`, 8000);
 const groups = await ev(`document.querySelectorAll('#cp-groups input').length`);
-ok('P15 copy dialog lists 8 engine groups', groups === 8, String(groups));
+ok('P15 copy dialog lists 11 engine groups', groups === 11, String(groups));
 await clickSel('#cp-all');
 await wait(300);
 ok('P16 copy closes dialog and confirms', await ev(`document.querySelector('#modal').hidden === true`));
