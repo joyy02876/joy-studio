@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#F4F0E8">
 <title>JOY STUDIO — Your photographs. Your workflow.</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2330271F'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%238A674B' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=52">
-<link rel="stylesheet" href="css/redesign.css?v=51">
+<link rel="stylesheet" href="css/style.css?v=53">
+<link rel="stylesheet" href="css/redesign.css?v=54">
 <script>
 /* Set the theme before first paint so there is no flash. Mirrors js/app.js. */
 (function () {
@@ -37,25 +37,17 @@
       <span class="brand-word">JOY<span>STUDIO</span></span>
     </a>
     <nav class="side-nav" aria-label="Workspace">
-      <a href="#/home" data-tab="home" class="nav-item">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></svg>
-        <span data-i18n="nav.home">Home</span>
-      </a>
       <a href="#/library" data-tab="library" class="nav-item">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
-        <span data-i18n="tab.library">Library</span>
-      </a>
-      <a href="#/cull" data-tab="cull" class="nav-item">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16l-7-4-7 4z"/></svg>
-        <span data-i18n="tab.cull">Cull</span>
-      </a>
-      <a href="#/edit" data-tab="edit" class="nav-item">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
-        <span data-i18n="tab.develop">Develop</span>
+        <span data-i18n="nav.catalog">Catalog</span>
       </a>
       <a href="#/presets" data-tab="presets" class="nav-item">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z"/></svg>
         <span data-i18n="nav.presets">Presets</span>
+      </a>
+      <a href="#/edit" data-tab="edit" class="nav-item">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <span data-i18n="tab.develop">Edit</span>
       </a>
     </nav>
     <div class="side-foot">
@@ -257,6 +249,7 @@
             <div class="canvas-wrap" id="canvas-wrap">
               <canvas id="canvas" aria-label="Develop preview"></canvas>
               <canvas id="canvas-before" aria-hidden="true" hidden></canvas>
+              <div class="frame-grid" id="grid-overlay" aria-hidden="true" hidden></div>
               <span class="hold-badge" id="hold-badge" hidden data-i18n="editor.beforeTag">Before</span>
               <div class="ba" id="ba" hidden>
                 <span class="ba-tag before" data-i18n="editor.beforeTag">Before</span>
@@ -275,30 +268,36 @@
               </div>
             </div>
             <div class="stage-tools" id="stage-tools">
-              <button class="btn ghost" id="btn-crop" data-i18n="editor.crop" data-i18n-title="editor.cropTitle">Crop</button>
-              <button class="btn ghost" id="btn-compare" data-i18n="editor.compare" data-i18n-title="editor.compareTitle">Compare</button>
-              <button class="btn ghost" id="btn-copy" data-i18n="cp.copy" data-i18n-title="cp.copyTitle">Copy</button>
-              <button class="btn ghost" id="btn-paste" data-i18n="cp.paste" data-i18n-title="cp.pasteTitle">Paste</button>
-              <button class="btn ghost" id="btn-versions" data-i18n="vc.versions" data-i18n-title="vc.versionsTitle">Versions</button>
-              <button class="btn ghost" id="btn-reset" title="Reset all adjustments" data-i18n="editor.reset" data-i18n-title="editor.resetTitle">Reset</button>
-              <button class="btn ghost" id="btn-export-video" data-i18n="editor.video" data-i18n-title="editor.videoTitle">Video</button>
-              <button class="btn primary" id="btn-export" title="Export the current look" data-i18n="editor.export" data-i18n-title="editor.exportTitle">Export</button>
+              <div class="dev-toolbar" role="toolbar" aria-label="View tools">
+                <button class="icon-tool" id="btn-fit" type="button" data-i18n-title="editor.fitTitle" aria-label="Fit">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+                </button>
+                <button class="icon-tool txt" id="btn-zoom100" type="button" data-i18n-title="editor.zoomTitle" aria-label="100% zoom">100%</button>
+                <button class="icon-tool" id="btn-grid-toggle" type="button" data-i18n-title="editor.gridTitle" aria-label="Grid" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM9.3 4v16M14.7 4v16M4 9.3h16M4 14.7h16"/></svg>
+                </button>
+                <button class="icon-tool" id="btn-fullscreen" type="button" data-i18n-title="editor.fullTitle" aria-label="Fullscreen">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg>
+                </button>
+                <span class="tool-sep" aria-hidden="true"></span>
+                <button class="icon-tool" id="btn-compare" type="button" data-i18n-title="editor.compareTitle" aria-label="Compare" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 6h4M5 10h4M5 14h4M5 18h4M15 6h4M15 10h4M15 14h4M15 18h4"/></svg>
+                </button>
+                <button class="icon-tool" id="btn-original" type="button" data-i18n-title="editor.holdTitle" aria-label="Original">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.7-6.5 10-6.5S22 12 22 12s-3.7 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+                </button>
+                <button class="icon-tool" id="btn-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n-title="editor.moreTitle" aria-label="More">⋯</button>
+              </div>
+              <div class="dev-menu" id="dev-menu" role="menu" hidden>
+                <button type="button" id="btn-copy" role="menuitem" data-i18n="cp.copy">Copy settings…</button>
+                <button type="button" id="btn-paste" role="menuitem" data-i18n="cp.paste">Paste settings…</button>
+                <button type="button" id="btn-versions" role="menuitem" data-i18n="vc.versions">Versions…</button>
+              </div>
             </div>
-            <div class="crop-bar" id="crop-bar" hidden>
-              <select id="crop-aspect" data-i18n-aria="crop.aspectTitle">
-                <option value="free" data-i18n="crop.free">Free</option>
-                <option value="orig" data-i18n="crop.original">Original</option>
-                <option value="1">1:1</option>
-                <option value="0.8">4:5</option>
-                <option value="1.25">5:4</option>
-                <option value="1.5">3:2</option>
-                <option value="0.6667">2:3</option>
-                <option value="1.7778">16:9</option>
-                <option value="0.5625">9:16</option>
-              </select>
-              <button class="tbtn" id="crop-guide" data-i18n-title="crop.guides"><span class="g-word" data-i18n="crop.guides">Guides</span><span class="g-word"> · </span><span id="crop-guide-name">Thirds</span></button>
-              <button class="tbtn" id="crop-reset" data-i18n="crop.reset">Reset</button>
-              <button class="tbtn primary" id="crop-done" data-i18n="crop.done">Done</button>
+            <div class="dev-dock" id="dev-dock">
+              <button class="dock-btn" id="btn-reset" type="button" data-i18n="editor.reset" data-i18n-title="editor.resetTitle">Reset</button>
+              <button class="dock-btn" id="btn-export-video" type="button" data-i18n="editor.video" data-i18n-title="editor.videoTitle">Video</button>
+              <button class="dock-btn primary" id="btn-export" type="button" data-i18n="editor.export" data-i18n-title="editor.exportTitle">Export</button>
             </div>
             <div class="stage-info" id="stage-info"></div>
           </div>
@@ -308,6 +307,47 @@
               <div class="panel-meta" id="photo-meta"></div>
             </div>
             <div class="panel-scroll" id="panel-scroll"></div>
+            <div class="crop-tools" id="crop-tools">
+              <div class="crop-tools-head">
+                <span data-i18n="crop.groupTitle">Crop &amp; Geometry</span>
+                <button class="icon-tool sm" id="btn-crop" type="button" data-i18n-title="editor.cropTitle" aria-label="Crop">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v14h14M3 7h14v14"/></svg>
+                </button>
+              </div>
+              <div class="crop-bar" id="crop-bar" hidden>
+                <select id="crop-aspect" data-i18n-aria="crop.aspectTitle">
+                  <optgroup label="Ratios">
+                    <option value="free" data-i18n="crop.free">Free</option>
+                    <option value="orig" data-i18n="crop.original">Original</option>
+                    <option value="1">1:1</option>
+                    <option value="0.8">4:5</option>
+                    <option value="1.25">5:4</option>
+                    <option value="1.5">3:2</option>
+                    <option value="0.6667">2:3</option>
+                    <option value="1.3333">4:3</option>
+                    <option value="0.75">3:4</option>
+                    <option value="1.7778">16:9</option>
+                    <option value="0.5625">9:16</option>
+                  </optgroup>
+                  <optgroup label="Social">
+                    <option value="1">Instagram Post 1:1</option>
+                    <option value="0.8">Instagram Portrait 4:5</option>
+                    <option value="0.5625">Instagram Story 9:16</option>
+                    <option value="0.5625">TikTok 9:16</option>
+                    <option value="1.7778">YouTube Thumbnail 16:9</option>
+                    <option value="1.7778">YouTube Video 16:9</option>
+                  </optgroup>
+                </select>
+                <button class="tbtn" id="crop-guide" data-i18n-title="crop.guides"><span class="g-word" data-i18n="crop.guides">Guides</span><span class="g-word"> · </span><span id="crop-guide-name">Thirds</span></button>
+                <button class="tbtn" id="crop-reset" data-i18n="crop.reset">Reset</button>
+                <button class="tbtn primary" id="crop-done" data-i18n="crop.done">Done</button>
+              </div>
+              <div class="crop-flips">
+                <button class="tbtn" id="flip-h" type="button" data-i18n="crop.flipH">Flip H</button>
+                <button class="tbtn" id="flip-v" type="button" data-i18n="crop.flipV">Flip V</button>
+                <label class="switch crop-lock"><span data-i18n="crop.lock">Lock aspect</span><input type="checkbox" id="geom-lock" checked></label>
+              </div>
+            </div>
             <div class="panel-foot" data-i18n-html="panel.footHtml">Double-click = reset · <kbd>Shift</kbd> = fine</div>
           </aside>
         </div>
@@ -325,9 +365,9 @@
   <!-- MOBILE NAV ------------------------------------------------------- -->
   <nav class="mnav" id="mnav" aria-label="Sections">
     <a href="#/home" data-mtab="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></svg><span data-i18n="nav.home">Home</span></a>
-    <a href="#/library" data-mtab="library"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span data-i18n="tab.library">Library</span></a>
-    <a href="#/cull" data-mtab="cull"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16l-7-4-7 4z"/></svg><span data-i18n="tab.cull">Cull</span></a>
-    <a href="#/edit" data-mtab="edit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-i18n="tab.develop">Develop</span></a>
+    <a href="#/library" data-mtab="library"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span data-i18n="nav.catalog">Catalog</span></a>
+    <a href="#/presets" data-mtab="presets"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z"/></svg><span data-i18n="nav.presets">Presets</span></a>
+    <a href="#/edit" data-mtab="edit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-i18n="tab.develop">Edit</span></a>
     <button type="button" id="m-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg><span data-i18n="settings.title">Settings</span></button>
   </nav>
 </div>
@@ -480,6 +520,6 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <div class="ctxmenu" id="ctxmenu" hidden role="menu"></div>
 
-<script type="module" src="js/app.js?v=52"></script>
+<script type="module" src="js/app.js?v=55"></script>
 </body>
 </html>

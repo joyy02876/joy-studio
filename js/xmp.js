@@ -132,6 +132,55 @@ export function parsePresetXmp(text, fallbackName = 'Imported preset') {
   set('vignette', num(joy.get('Vignette'), -100, 100));
   set('grain', num(joy.get('Grain'), -100, 100));
 
+  const from = (crsNames, joyName, lo, hi) => {
+    for (const n of crsNames) {
+      const v = num(crs.get(n), lo, hi);
+      if (v !== null) return v;
+    }
+    return num(joy.get(joyName || crsNames[0]), lo, hi);
+  };
+  set('texture', from(['Texture'], null, -100, 100));
+  set('clarity', from(['Clarity2012', 'Clarity'], null, -100, 100));
+  set('dehaze', from(['Dehaze'], null, -100, 100));
+  set('sharpAmount', from(['Sharpness'], null, -100, 100));
+  set('sharpRadius', from(['SharpenRadius'], null, 0, 10));
+  set('sharpDetail', from(['SharpenDetail'], null, 0, 100));
+  set('sharpMask', from(['SharpenEdgeMasking'], null, 0, 100));
+  set('nrLuma', from(['LuminanceSmoothing'], null, 0, 100));
+  set('nrLumaDetail', from(['LuminanceNoiseReductionDetail'], null, 0, 100));
+  set('nrLumaContrast', from(['LuminanceNoiseReductionContrast'], null, 0, 100));
+  set('nrColor', from(['ColorNoiseReduction'], null, 0, 100));
+  set('nrColorDetail', from(['ColorNoiseReductionDetail'], null, 0, 100));
+  set('nrColorSmooth', from(['ColorNoiseReductionSmoothness'], null, 0, 100));
+
+  const JOY_NUMS = [
+    ['glow', 'Glow', 0, 100], ['glowRadius', 'GlowRadius', 0, 100],
+    ['glowThreshold', 'GlowThreshold', 0, 100], ['glowSoftness', 'GlowSoftness', 0, 100],
+    ['glowProtect', 'GlowProtect', 0, 100],
+    ['bloom', 'Bloom', 0, 100], ['bloomRadius', 'BloomRadius', 0, 100],
+    ['bloomThreshold', 'BloomThreshold', 0, 100],
+    ['diffusion', 'Diffusion', 0, 100], ['diffusionRadius', 'DiffusionRadius', 0, 100],
+    ['diffusionSoftness', 'DiffusionSoftness', 0, 100],
+    ['halation', 'Halation', 0, 100], ['halationRadius', 'HalationRadius', 0, 100],
+    ['halationThreshold', 'HalationThreshold', 0, 100], ['halationHue', 'HalationHue', 0, 360],
+    ['motion', 'Motion', 0, 100], ['motionAngle', 'MotionAngle', 0, 360],
+    ['motionLength', 'MotionLength', 0, 100],
+    ['streak', 'Streak', 0, 100], ['streakAngle', 'StreakAngle', 0, 360],
+    ['streakLength', 'StreakLength', 0, 100],
+    ['ca', 'CA', 0, 100], ['vigCorr', 'VigCorr', -100, 100],
+    ['rotate', 'Rotate', -45, 45], ['perspV', 'PerspectiveVertical', -100, 100],
+    ['perspH', 'PerspectiveHorizontal', -100, 100], ['distortion', 'Distortion', -100, 100],
+  ];
+  for (const [key, name, lo, hi] of JOY_NUMS) {
+    const v = num(joy.get(name), lo, hi);
+    const crsName = key === 'perspV' ? 'PerspectiveVertical' : key === 'perspH' ? 'PerspectiveHorizontal' : key === 'distortion' ? 'LensManualDistortionAmount' : null;
+    const cv = crsName ? num(crs.get(crsName), lo, hi) : null;
+    if (v !== null) set(key, v);
+    else if (cv !== null) set(key, cv);
+  }
+  if (String(joy.get('FlipH') || '').toLowerCase() === 'true') { adj.flipH = true; matched += 1; }
+  if (String(joy.get('FlipV') || '').toLowerCase() === 'true') { adj.flipV = true; matched += 1; }
+
   const grayscale = String(crs.get('ConvertToGrayscale') || joy.get('BW') || '').toLowerCase();
   const treatment = String(crs.get('Treatment') || '').toLowerCase();
   if (grayscale === 'true' || grayscale === '1' || treatment.includes('black and white')) {
@@ -258,6 +307,21 @@ ${pts.map(([x, y]) => `        <rdf:li>${Math.round(x * 255)}, ${Math.round(y * 
     `    joy:GradeBlend="${Math.round(g.blend)}"`,
     `    joy:GradeBalance="${Math.round(g.balance)}"`,
   ].join('\n');
+  const joyFx = [
+    ['Glow', 'glow'], ['GlowRadius', 'glowRadius'], ['GlowThreshold', 'glowThreshold'],
+    ['GlowSoftness', 'glowSoftness'], ['GlowProtect', 'glowProtect'],
+    ['Bloom', 'bloom'], ['BloomRadius', 'bloomRadius'], ['BloomThreshold', 'bloomThreshold'],
+    ['Diffusion', 'diffusion'], ['DiffusionRadius', 'diffusionRadius'], ['DiffusionSoftness', 'diffusionSoftness'],
+    ['Halation', 'halation'], ['HalationRadius', 'halationRadius'],
+    ['HalationThreshold', 'halationThreshold'], ['HalationHue', 'halationHue'],
+    ['Motion', 'motion'], ['MotionAngle', 'motionAngle'], ['MotionLength', 'motionLength'],
+    ['Streak', 'streak'], ['StreakAngle', 'streakAngle'], ['StreakLength', 'streakLength'],
+    ['CA', 'ca'], ['VigCorr', 'vigCorr'],
+    ['Rotate', 'rotate'], ['PerspectiveVertical', 'perspV'],
+    ['PerspectiveHorizontal', 'perspH'], ['Distortion', 'distortion'],
+  ].map(([name, key]) => `    joy:${name}="${one(e[key] ?? 0)}"`).join('\n');
+  const joyFlip = `    joy:FlipH="${e.flipH ? 'true' : 'false'}"
+    joy:FlipV="${e.flipV ? 'true' : 'false'}"`;
   return `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="JOY STUDIO">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -282,13 +346,31 @@ ${pts.map(([x, y]) => `        <rdf:li>${Math.round(x * 255)}, ${Math.round(y * 
     crs:ConvertToGrayscale="${e.bw ? 'True' : 'False'}"
     crs:PostCropVignetteAmount="${Math.round(-e.vignette)}"
     crs:GrainAmount="${Math.max(0, Math.round(e.grain))}"
+    crs:Texture="${Math.round(e.texture ?? 0)}"
+    crs:Clarity2012="${Math.round(e.clarity ?? 0)}"
+    crs:Dehaze="${Math.round(e.dehaze ?? 0)}"
+    crs:Sharpness="${Math.round(e.sharpAmount ?? 0)}"
+    crs:SharpenRadius="${one(e.sharpRadius ?? 1)}"
+    crs:SharpenDetail="${Math.round(e.sharpDetail ?? 25)}"
+    crs:SharpenEdgeMasking="${Math.round(e.sharpMask ?? 0)}"
+    crs:LuminanceSmoothing="${Math.round(e.nrLuma ?? 0)}"
+    crs:LuminanceNoiseReductionDetail="${Math.round(e.nrLumaDetail ?? 50)}"
+    crs:LuminanceNoiseReductionContrast="${Math.round(e.nrLumaContrast ?? 0)}"
+    crs:ColorNoiseReduction="${Math.round(e.nrColor ?? 0)}"
+    crs:ColorNoiseReductionDetail="${Math.round(e.nrColorDetail ?? 50)}"
+    crs:ColorNoiseReductionSmoothness="${Math.round(e.nrColorSmooth ?? 50)}"
+    crs:PerspectiveVertical="${Math.round(e.perspV ?? 0)}"
+    crs:PerspectiveHorizontal="${Math.round(e.perspH ?? 0)}"
+    crs:LensManualDistortionAmount="${Math.round(e.distortion ?? 0)}"
 ${hslLines}
 ${gradeLines}
     joy:Temp="${Math.round(e.temp)}"
     joy:Tint="${Math.round(e.tint)}"
     joy:Vignette="${Math.round(e.vignette)}"
     joy:Grain="${Math.round(e.grain)}"
-    joy:BW="${e.bw ? 'True' : 'False'}"${curveXml ? '>' : '/>'}
+    joy:BW="${e.bw ? 'True' : 'False'}"
+${joyFx}
+${joyFlip}${curveXml ? '>' : '/>'}
 ${curveXml ? `${curveXml}\n  </rdf:Description>` : ''}
  </rdf:RDF>
 </x:xmpmeta>

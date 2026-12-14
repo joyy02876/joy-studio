@@ -1,21 +1,38 @@
-import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=49';
-import { createSlider } from './sliders.js?v=49';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=49';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=51';
+import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=54';
+import { createSlider } from './sliders.js?v=54';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=54';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=55';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=49';
-import { createWheel } from './wheels.js?v=52';
-import { CloudAccount } from './account.js?v=49';
+} from './library.js?v=54';
+import { createWheel } from './wheels.js?v=54';
+import { CloudAccount } from './account.js?v=54';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
+const EFFECT_KEYS = [
+  'glow', 'glowRadius', 'glowThreshold', 'glowSoftness', 'glowProtect',
+  'bloom', 'bloomRadius', 'bloomThreshold',
+  'diffusion', 'diffusionRadius', 'diffusionSoftness',
+  'halation', 'halationRadius', 'halationThreshold', 'halationHue',
+  'motion', 'motionAngle', 'motionLength',
+  'streak', 'streakAngle', 'streakLength',
+  'texture', 'clarity', 'dehaze',
+];
+const DETAIL_KEYS = [
+  'sharpAmount', 'sharpRadius', 'sharpDetail', 'sharpMask',
+  'nrLuma', 'nrLumaDetail', 'nrLumaContrast',
+  'nrColor', 'nrColorDetail', 'nrColorSmooth',
+];
+const OPTICS_KEYS = ['ca', 'vigCorr'];
+const GEOMETRY_KEYS = ['rotate', 'perspV', 'perspH', 'distortion'];
 const NUMERIC_KEYS = [
   'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks',
   'temp', 'tint', 'vibrance', 'saturation', 'vignette', 'grain',
+  ...EFFECT_KEYS, ...DETAIL_KEYS, ...OPTICS_KEYS, ...GEOMETRY_KEYS,
 ];
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -161,6 +178,19 @@ function newEdit() {
   return {
     exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
     temp: 0, tint: 0, vibrance: 0, saturation: 0, vignette: 0, grain: 0, bw: false,
+    glow: 0, glowRadius: 30, glowThreshold: 60, glowSoftness: 50, glowProtect: 30,
+    bloom: 0, bloomRadius: 25, bloomThreshold: 72,
+    diffusion: 0, diffusionRadius: 40, diffusionSoftness: 50,
+    halation: 0, halationRadius: 30, halationThreshold: 65, halationHue: 22,
+    motion: 0, motionAngle: 0, motionLength: 20,
+    streak: 0, streakAngle: 0, streakLength: 40,
+    texture: 0, clarity: 0, dehaze: 0,
+    sharpAmount: 0, sharpRadius: 1, sharpDetail: 25, sharpMask: 0,
+    nrLuma: 0, nrLumaDetail: 50, nrLumaContrast: 0,
+    nrColor: 0, nrColorDetail: 50, nrColorSmooth: 50,
+    ca: 0, vigCorr: 0,
+    rotate: 0, perspV: 0, perspH: 0, distortion: 0,
+    flipH: false, flipV: false,
     wbMode: 'shot',
     hsl: hslZero(), grading: gradeZero(), curves: identityCurves(),
     crop: { x: 0, y: 0, w: 1, h: 1 },
@@ -168,6 +198,24 @@ function newEdit() {
 }
 
 const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
+
+const EDIT_RANGES = {
+  exposure: [-2, 2], rotate: [-45, 45],
+  sharpRadius: [0, 10], glowRadius: [0, 100], bloomRadius: [0, 100],
+  diffusionRadius: [0, 100], halationRadius: [0, 100],
+  motionAngle: [0, 360], streakAngle: [0, 360], halationHue: [0, 360],
+  motionLength: [0, 100], streakLength: [0, 100],
+  vigCorr: [-100, 100], distortion: [-100, 100],
+  perspV: [-100, 100], perspH: [-100, 100],
+};
+
+function clampEdit(e) {
+  for (const k of NUMERIC_KEYS) {
+    if (!Number.isFinite(e[k])) { e[k] = 0; continue; }
+    const r = EDIT_RANGES[k];
+    e[k] = r ? clamp(e[k], r[0], r[1]) : clamp(e[k], -100, 100);
+  }
+}
 
 function isFullCrop(c) {
   return !c || (c.x <= 0.0005 && c.y <= 0.0005 && c.w >= 0.999 && c.h >= 0.999);
@@ -196,6 +244,51 @@ const SLIDERS = [
   { group: 'color', key: 'saturation' },
   { group: 'effects', key: 'vignette' },
   { group: 'effects', key: 'grain' },
+
+  { group: 'creative', section: 'fx.look', key: 'texture' },
+  { group: 'creative', section: 'fx.look', key: 'clarity' },
+  { group: 'creative', section: 'fx.look', key: 'dehaze' },
+  { group: 'creative', section: 'fx.glow', key: 'glow' },
+  { group: 'creative', section: 'fx.glow', key: 'glowRadius', min: 0, max: 100, def: 30, format: (v) => String(v) },
+  { group: 'creative', section: 'fx.glow', key: 'glowThreshold', min: 0, max: 100, def: 60 },
+  { group: 'creative', section: 'fx.glow', key: 'glowSoftness', min: 0, max: 100, def: 50 },
+  { group: 'creative', section: 'fx.glow', key: 'glowProtect', min: 0, max: 100, def: 30 },
+  { group: 'creative', section: 'fx.bloom', key: 'bloom' },
+  { group: 'creative', section: 'fx.bloom', key: 'bloomRadius', min: 0, max: 100, def: 25, format: (v) => String(v) },
+  { group: 'creative', section: 'fx.bloom', key: 'bloomThreshold', min: 0, max: 100, def: 72 },
+  { group: 'creative', section: 'fx.diffusion', key: 'diffusion' },
+  { group: 'creative', section: 'fx.diffusion', key: 'diffusionRadius', min: 0, max: 100, def: 40, format: (v) => String(v) },
+  { group: 'creative', section: 'fx.diffusion', key: 'diffusionSoftness', min: 0, max: 100, def: 50 },
+  { group: 'creative', section: 'fx.halation', key: 'halation' },
+  { group: 'creative', section: 'fx.halation', key: 'halationRadius', min: 0, max: 100, def: 30, format: (v) => String(v) },
+  { group: 'creative', section: 'fx.halation', key: 'halationThreshold', min: 0, max: 100, def: 65 },
+  { group: 'creative', section: 'fx.halation', key: 'halationHue', min: 0, max: 360, def: 22, format: (v) => `${v}°` },
+  { group: 'creative', section: 'fx.motion', key: 'motion' },
+  { group: 'creative', section: 'fx.motion', key: 'motionAngle', min: 0, max: 360, format: (v) => `${v}°` },
+  { group: 'creative', section: 'fx.motion', key: 'motionLength', min: 0, max: 100, def: 20, format: (v) => String(v) },
+  { group: 'creative', section: 'fx.streak', key: 'streak' },
+  { group: 'creative', section: 'fx.streak', key: 'streakAngle', min: 0, max: 360, format: (v) => `${v}°` },
+  { group: 'creative', section: 'fx.streak', key: 'streakLength', min: 0, max: 100, def: 40, format: (v) => String(v) },
+
+  { group: 'detail', section: 'fx.sharp', key: 'sharpAmount' },
+  { group: 'detail', section: 'fx.sharp', key: 'sharpRadius', min: 0, max: 10, step: 0.1, def: 1, format: (v) => v.toFixed(1) },
+  { group: 'detail', section: 'fx.sharp', key: 'sharpDetail', min: 0, max: 100, def: 25 },
+  { group: 'detail', section: 'fx.sharp', key: 'sharpMask', min: 0, max: 100 },
+  { group: 'detail', section: 'fx.nr', key: 'nrLuma' },
+  { group: 'detail', section: 'fx.nr', key: 'nrLumaDetail', min: 0, max: 100, def: 50 },
+  { group: 'detail', section: 'fx.nr', key: 'nrLumaContrast', min: 0, max: 100 },
+  { group: 'detail', section: 'fx.nr', key: 'nrColor' },
+  { group: 'detail', section: 'fx.nr', key: 'nrColorDetail', min: 0, max: 100, def: 50 },
+  { group: 'detail', section: 'fx.nr', key: 'nrColorSmooth', min: 0, max: 100, def: 50 },
+
+  { group: 'optics', key: 'ca', min: 0, max: 100 },
+  { group: 'optics', key: 'vigCorr' },
+
+  { group: 'geometry', section: 'fx.geom', key: 'rotate', min: -45, max: 45, step: 0.1,
+    format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°` },
+  { group: 'geometry', section: 'fx.geom', key: 'perspV' },
+  { group: 'geometry', section: 'fx.geom', key: 'perspH' },
+  { group: 'geometry', section: 'fx.geom', key: 'distortion' },
 ];
 
 const BUILTIN_PRESETS = [
@@ -305,6 +398,17 @@ const els = {
   baGrip: $('#ba-grip'),
   cropBtn: $('#btn-crop'),
   compareBtn: $('#btn-compare'),
+  fitBtn: $('#btn-fit'),
+  zoomBtn: $('#btn-zoom100'),
+  gridBtn: $('#btn-grid-toggle'),
+  fullBtn: $('#btn-fullscreen'),
+  originalBtn: $('#btn-original'),
+  moreBtn: $('#btn-more'),
+  devMenu: $('#dev-menu'),
+  gridOverlay: $('#grid-overlay'),
+  flipH: $('#flip-h'),
+  flipV: $('#flip-v'),
+  geomLock: $('#geom-lock'),
   cropUi: $('#crop-ui'),
   cropBox: $('#crop-box'),
   cropGuides: $('#crop-guides'),
@@ -328,7 +432,7 @@ const els = {
   exportVideo: $('#btn-export-video'),
   toast: $('#toast'),
   libTab: document.querySelector('[data-tab="library"]'),
-  cullTab: document.querySelector('[data-tab="cull"]'),
+  cullTab: null,
   editTab: document.querySelector('[data-tab="edit"]'),
   viewLibrary: $('#view-library'),
   libCrumbs: $('#lib-crumbs'),
@@ -413,6 +517,9 @@ const state = {
   preview: null,
   devSel: new Set(),
   compareRef: null,
+  showGrid: false,
+  zoom100: false,
+  geomLock: true,
 };
 
 const cull = {
@@ -761,17 +868,21 @@ const COPY_GROUPS = [
   { key: 'hsl', label: 'cp.g.hsl' },
   { key: 'color', label: 'cp.g.color', keys: ['vibrance', 'saturation', 'bw'] },
   { key: 'grading', label: 'cp.g.grading' },
-  { key: 'effects', label: 'cp.g.effects', keys: ['vignette', 'grain'] },
+  { key: 'effects', label: 'cp.g.effects', keys: ['vignette', 'grain', ...EFFECT_KEYS] },
+  { key: 'detail', label: 'cp.g.detail', keys: DETAIL_KEYS },
+  { key: 'optics', label: 'cp.g.optics', keys: OPTICS_KEYS },
   { key: 'crop', label: 'cp.g.crop' },
+  { key: 'geometry', label: 'cp.g.geometry', keys: [...GEOMETRY_KEYS, 'flipH', 'flipV'] },
 ];
 let settingsClip = null;
+const BOOL_KEYS = new Set(['bw', 'flipH', 'flipV']);
 
 function copyAdj(edit, groups) {
   const adj = {};
   for (const key of groups) {
     const g = COPY_GROUPS.find((x) => x.key === key);
     if (!g) continue;
-    if (g.keys) for (const k of g.keys) adj[k] = k === 'bw' ? !!edit.bw : edit[k];
+    if (g.keys) for (const k of g.keys) adj[k] = BOOL_KEYS.has(k) ? !!edit[k] : edit[k];
     else if (key === 'curve') adj.curves = normCurves(edit.curves);
     else if (key === 'hsl') adj.hsl = JSON.parse(JSON.stringify(edit.hsl));
     else if (key === 'grading') adj.grading = JSON.parse(JSON.stringify(edit.grading));
@@ -858,7 +969,10 @@ function saveSoon() {
 function normalizeEdit(raw = {}) {
   const e = newEdit();
   for (const k of NUMERIC_KEYS) if (Number.isFinite(raw[k])) e[k] = raw[k];
+  clampEdit(e);
   e.bw = !!raw.bw;
+  e.flipH = !!raw.flipH;
+  e.flipV = !!raw.flipV;
   e.wbMode = ['shot', 'auto', 'custom'].includes(raw.wbMode)
     ? raw.wbMode
     : (e.temp !== 0 || e.tint !== 0 ? 'custom' : 'shot');
@@ -897,6 +1011,8 @@ function applyEdit(target, source) {
   const next = normalizeEdit(source);
   for (const k of NUMERIC_KEYS) target[k] = next[k];
   target.bw = next.bw;
+  target.flipH = next.flipH;
+  target.flipV = next.flipV;
   target.wbMode = next.wbMode;
   target.curves = next.curves;
   target.hsl = next.hsl;
@@ -939,6 +1055,48 @@ function toGL(edit) {
     vignette: e.vignette / 100,
     grain: e.grain / 100,
     bw: !!e.bw,
+    glow: e.glow / 100,
+    glowRadius: e.glowRadius,
+    glowThreshold: e.glowThreshold / 100,
+    glowSoft: e.glowSoftness / 100,
+    glowProtect: e.glowProtect / 100,
+    bloom: e.bloom / 100,
+    bloomRadius: e.bloomRadius,
+    bloomThreshold: e.bloomThreshold / 100,
+    diffusion: e.diffusion / 100,
+    diffusionRadius: e.diffusionRadius,
+    diffusionSoft: e.diffusionSoftness / 100,
+    halation: e.halation / 100,
+    halationRadius: e.halationRadius,
+    halationThreshold: e.halationThreshold / 100,
+    halationHue: e.halationHue / 360,
+    motion: e.motion / 100,
+    motionAngle: e.motionAngle,
+    motionLength: e.motionLength,
+    streak: e.streak / 100,
+    streakAngle: e.streakAngle,
+    streakLength: e.streakLength,
+    texture: e.texture / 100,
+    clarity: e.clarity / 100,
+    dehaze: e.dehaze / 100,
+    sharp: e.sharpAmount / 100,
+    sharpRadius: e.sharpRadius,
+    sharpDetail: e.sharpDetail / 100,
+    sharpMask: e.sharpMask / 100,
+    nrL: e.nrLuma / 100,
+    nrLDetail: e.nrLumaDetail / 100,
+    nrLContrast: e.nrLumaContrast / 100,
+    nrC: e.nrColor / 100,
+    nrCDetail: e.nrColorDetail / 100,
+    nrCSmooth: e.nrColorSmooth / 100,
+    ca: e.ca / 100,
+    vigCorr: e.vigCorr / 100,
+    rot: e.rotate,
+    perspV: e.perspV / 100,
+    perspH: e.perspH / 100,
+    distort: e.distortion / 100,
+    flipH: e.flipH ? 1 : 0,
+    flipV: e.flipV ? 1 : 0,
     curveLut: compositeCurveLut(e.curves),
     hslHue: new Float32Array(HSL_KEYS.map((k) => e.hsl[k].h / 100)),
     hslSat: new Float32Array(HSL_KEYS.map((k) => e.hsl[k].s / 100)),
@@ -1095,6 +1253,17 @@ function renderToCompat(img, params, w, h, bypass = false) {
 
 function fitCanvas(src = currentImage) {
   if (!src) return;
+  elStageZoom();
+  if (state.zoom100 && !state.cropMode) {
+    const cap = 4096;
+    const k = Math.min(1, cap / Math.max(src.width, src.height));
+    const cssW = Math.max(1, Math.round(src.width * k));
+    const cssH = Math.max(1, Math.round(src.height * k));
+    els.canvas.style.width = `${cssW}px`;
+    els.canvas.style.height = `${cssH}px`;
+    renderer?.resize(cssW, cssH);
+    return;
+  }
   const pad = window.innerWidth <= 900 ? 24 : 40;
   const cropPad = state.cropMode ? 64 : 0;
   const toolsH = els.stageTools ? els.stageTools.offsetHeight : 0;
@@ -1113,6 +1282,55 @@ function fitCanvas(src = currentImage) {
   }
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   renderer?.resize(Math.round(cssW * dpr), Math.round(cssH * dpr));
+}
+
+function elStageZoom() {
+  els.stage.classList.toggle('zoom100', !!state.zoom100 && !state.cropMode);
+}
+
+function syncDevTools() {
+  els.zoomBtn?.classList.toggle('on', state.zoom100);
+  els.zoomBtn?.setAttribute('aria-pressed', state.zoom100 ? 'true' : 'false');
+  els.gridBtn?.classList.toggle('on', state.showGrid);
+  els.gridBtn?.setAttribute('aria-pressed', state.showGrid ? 'true' : 'false');
+  els.gridOverlay && (els.gridOverlay.hidden = !state.showGrid);
+  els.fullBtn?.classList.toggle('on', !!document.fullscreenElement);
+  els.compareBtn?.setAttribute('aria-pressed', state.compare ? 'true' : 'false');
+  els.cropBtn?.classList.toggle('on', state.cropMode);
+}
+
+function setZoom100(on) {
+  if (!state.current) return;
+  if (on && state.cropMode) setCrop(false);
+  state.zoom100 = !!on;
+  syncDevTools();
+  scheduleRender();
+  if (on) {
+    setTimeout(() => {
+      els.stage.scrollLeft = Math.max(0, (els.stage.scrollWidth - els.stage.clientWidth) / 2);
+      els.stage.scrollTop = Math.max(0, (els.stage.scrollHeight - els.stage.clientHeight) / 2);
+    }, 80);
+  }
+}
+
+function setGrid(on) {
+  state.showGrid = !!on;
+  syncDevTools();
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+    return;
+  }
+  els.stage.requestFullscreen?.().catch(() => toast(t('toast.fullscreenBlocked')));
+}
+
+function toggleDevMenu(force) {
+  if (!els.devMenu) return;
+  const show = force ?? els.devMenu.hidden;
+  els.devMenu.hidden = !show;
+  els.moreBtn?.setAttribute('aria-expanded', show ? 'true' : 'false');
 }
 
 function cropSource(img, c) {
@@ -1152,6 +1370,7 @@ function draw() {
   renderer.setParams(toGL(edit));
   renderer.setBypass(holdingOriginal);
   renderer.render();
+  syncDevTools();
   if (holdingOriginal) return;
   refreshCompare();
   refreshCurveHistogram();
@@ -1201,12 +1420,13 @@ function setCompare(on) {
   if (on && (state.cropMode || !state.current)) return;
   state.compare = !!on;
   els.compareBtn.classList.toggle('on', state.compare);
-  if (state.compare) { state.ba = 0.5; setWBPick(false); }
+  els.compareBtn.setAttribute('aria-pressed', state.compare ? 'true' : 'false');
+  if (state.compare) { state.ba = 0.5; setWBPick(false); toggleDevMenu(false); }
   syncStageMode();
   scheduleRender();
 }
 
-const GUIDE_ORDER = ['thirds', 'golden', 'center', 'diag', 'off'];
+const GUIDE_ORDER = ['thirds', 'golden', 'spiral', 'center', 'diag', 'off'];
 
 function drawGuides() {
   const g = state.guide;
@@ -1214,6 +1434,10 @@ function drawGuides() {
   els.cropGuides.className = `crop-guides${g === 'diag' ? ' diag' : ''}`;
   if (g === 'diag' || g === 'off') {
     els.cropGuides.innerHTML = '';
+    return;
+  }
+  if (g === 'spiral') {
+    els.cropGuides.innerHTML = '<svg class="crop-spiral" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M100 0 A61.8 61.8 0 0 1 38.2 61.8 A38.2 38.2 0 0 1 0 23.6 A23.6 23.6 0 0 1 23.6 0 A14.6 14.6 0 0 1 38.2 14.6"/></svg>';
     return;
   }
   const pos = g === 'thirds' ? [33.333, 66.667] : g === 'golden' ? [38.2, 61.8] : [50];
@@ -1241,17 +1465,21 @@ function setCrop(on) {
   state.cropMode = !!on;
   if (state.cropMode) {
     state.compare = false;
+    state.zoom100 = false;
     state.cropAspect = 0;
     els.cropAspect.value = 'free';
     setWBPick(false);
+    toggleDevMenu(false);
   }
   els.cropBtn.classList.toggle('on', state.cropMode);
   els.compareBtn.classList.remove('on');
+  els.compareBtn.setAttribute('aria-pressed', 'false');
   els.cropBar.hidden = !state.cropMode;
   els.cropUi.hidden = !state.cropMode;
   els.ba.hidden = true;
   els.canvasBefore.hidden = true;
   saveSoon();
+  syncDevTools();
   if (!state.cropMode) toast(t('toast.cropped'));
   syncStageMode();
   scheduleRender();
@@ -1285,7 +1513,7 @@ function setAspect() {
 }
 
 function lockAspectRect(r, mode, s) {
-  const a = state.cropAspect;
+  const a = state.geomLock ? state.cropAspect : 0;
   if (!a || mode === 'move' || !currentImage) return r;
   const k = (a * currentImage.height) / currentImage.width;
   const MIN = 0.04;
@@ -4899,13 +5127,19 @@ const PP_GROUPS = [
   { key: 'effects', label: 'pp.g.effects' },
   { key: 'hsl', label: 'pp.g.hsl' },
   { key: 'grading', label: 'pp.g.grading' },
+  { key: 'detail', label: 'pp.g.detail' },
+  { key: 'optics', label: 'pp.g.optics' },
   { key: 'crop', label: 'pp.g.crop' },
+  { key: 'geometry', label: 'pp.g.geometry' },
 ];
 const PP_GROUP_NUM = {
   wb: ['temp', 'tint'],
   light: ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'],
   color: ['vibrance', 'saturation', 'bw'],
-  effects: ['vignette', 'grain'],
+  effects: ['vignette', 'grain', ...EFFECT_KEYS],
+  detail: DETAIL_KEYS,
+  optics: OPTICS_KEYS,
+  geometry: [...GEOMETRY_KEYS, 'flipH', 'flipV'],
 };
 
 const uid = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -5108,7 +5342,7 @@ function adjFromGroups(edit, groups) {
   const adj = {};
   for (const key of groups) {
     if (PP_GROUP_NUM[key]) {
-      for (const k of PP_GROUP_NUM[key]) adj[k] = k === 'bw' ? !!edit.bw : edit[k];
+      for (const k of PP_GROUP_NUM[key]) adj[k] = BOOL_KEYS.has(k) ? !!edit[k] : edit[k];
     } else if (key === 'hsl') adj.hsl = JSON.parse(JSON.stringify(edit.hsl));
     else if (key === 'grading') adj.grading = JSON.parse(JSON.stringify(edit.grading));
     else if (key === 'curve') adj.curves = normCurves(edit.curves);
@@ -5133,6 +5367,8 @@ function applyPresetValues(target, adj, intensity = 100, opts = {}) {
     if (Number.isFinite(adj[k])) target[k] = mixN(target[k], adj[k], f);
   }
   if (typeof adj.bw === 'boolean' && f >= 1) target.bw = adj.bw;
+  if (typeof adj.flipH === 'boolean' && f >= 1) target.flipH = adj.flipH;
+  if (typeof adj.flipV === 'boolean' && f >= 1) target.flipV = adj.flipV;
   if (adj.hsl) {
     for (const c of HSL_KEYS) {
       const v = adj.hsl[c];
@@ -6612,12 +6848,22 @@ function buildPanel() {
   buildGrading();
   panelFor('effects');
 
+  const sectionOf = new Map();
   for (const spec of SLIDERS) {
     const host = panelFor(spec.group);
+    if (spec.section && sectionOf.get(spec.group) !== spec.section) {
+      sectionOf.set(spec.group, spec.section);
+      const head = document.createElement('div');
+      head.className = 'fx-head';
+      const title = document.createElement('span');
+      title.textContent = t(spec.section);
+      head.append(title);
+      host.append(head);
+    }
     const el = createSlider({
       ...spec,
       label: t(`slider.${spec.key}`),
-      def: 0,
+      def: spec.def ?? 0,
       format: spec.format || INT,
       onInput: (value) => {
         if (!state.current) return;
@@ -6634,6 +6880,7 @@ function buildPanel() {
     });
     if (spec.key === 'temp') el.classList.add('wb-grad', 'wb-temp');
     if (spec.key === 'tint') el.classList.add('wb-grad', 'wb-tint');
+    if (spec.key === 'rotate') el.classList.add('rotate-slider');
     sliderEls.set(spec.key, el);
     host.append(el);
 
@@ -6652,6 +6899,27 @@ function buildPanel() {
       host.append(label);
     }
   }
+  if (hosts.detail) {
+    const zoomBtn = document.createElement('button');
+    zoomBtn.type = 'button';
+    zoomBtn.className = 'fx-zoom';
+    zoomBtn.id = 'btn-detail-100';
+    zoomBtn.textContent = t('detail.preview100');
+    zoomBtn.addEventListener('click', () => setZoom100(!state.zoom100));
+    hosts.detail.prepend(zoomBtn);
+  }
+  if (hosts.optics) {
+    const note = document.createElement('p');
+    note.className = 'fx-note';
+    note.textContent = t('optics.note');
+    hosts.optics.append(note);
+  }
+  if (hosts.creative) {
+    const note = document.createElement('p');
+    note.className = 'fx-note';
+    note.textContent = t('fx.note');
+    hosts.creative.append(note);
+  }
   buildMixer(colorBody);
   syncMix();
   syncGrade();
@@ -6663,6 +6931,9 @@ function syncPanel() {
   const edit = ensureEdit(state.current);
   for (const [key, el] of sliderEls) el.setValue(edit[key]);
   if (bwInput) bwInput.checked = !!edit.bw;
+  els.flipH?.classList.toggle('on', !!edit.flipH);
+  els.flipV?.classList.toggle('on', !!edit.flipV);
+  if (els.geomLock) els.geomLock.checked = state.geomLock;
   syncWB();
   syncMix();
   syncGrade();
@@ -6711,8 +6982,7 @@ function setTabs(view) {
   for (const el of document.querySelectorAll('[data-mtab]')) {
     el.classList.toggle('active', el.dataset.mtab === view);
   }
-  els.libTab.classList.toggle('active', view === 'library');
-  els.cullTab.classList.toggle('active', view === 'cull');
+  els.libTab.classList.toggle('active', view === 'library' || view === 'cull');
   els.editTab.classList.toggle('active', view === 'edit');
   updateEditTab();
 }
@@ -7772,6 +8042,9 @@ function afterImport(newIds, added, skipped, notStored, pending = 0) {
   if (state.view === 'home') renderHome();
   else if (state.view === 'presets') renderPresetsView();
   buildFilmstrip();
+  if (state.view === 'edit' && !state.current && photos.length) {
+    enterEdit((sorted[0] || photos[0]).id);
+  }
   updateEditTab();
   updateStatus();
   let message = pending
@@ -8365,21 +8638,93 @@ function bindEvents() {
   els.reset.addEventListener('click', () => {
     if (!state.current) return;
     const id = state.current;
-    const before = cloneEdit(ensureEdit(id));
-    state.cropAspect = 0;
-    els.cropAspect.value = 'free';
-    applyEdit(ensureEdit(id), newEdit());
-    commitHistory(id, 'editor.reset', before);
-    syncPanel();
-    renderPresets();
-    scheduleRender();
-    saveSoon();
-    toast(t('toast.reset'));
+    toggleDevMenu(false);
+    openModal(`<h3>${esc(t('editor.resetConfirmTitle'))}</h3>
+      <p class="mnote">${esc(t('editor.resetConfirmNote'))}</p>
+      <div class="fin-actions">
+        <button class="tbtn" id="rs-cancel">${esc(t('fin.cancel'))}</button>
+        <button class="tbtn danger" id="rs-go">${esc(t('editor.reset'))}</button>
+      </div>`);
+    $('#rs-cancel').onclick = closeModal;
+    $('#rs-go').onclick = () => {
+      const before = cloneEdit(ensureEdit(id));
+      state.cropAspect = 0;
+      state.zoom100 = false;
+      els.cropAspect.value = 'free';
+      applyEdit(ensureEdit(id), newEdit());
+      commitHistory(id, 'editor.reset', before);
+      syncPanel();
+      renderPresets();
+      scheduleRender();
+      saveSoon();
+      closeModal();
+      toast(t('toast.reset'));
+    };
   });
 
-  els.copyBtn.addEventListener('click', openCopyDialog);
-  els.pasteBtn.addEventListener('click', openPasteDialog);
-  els.versionsBtn.addEventListener('click', openVersions);
+  els.fitBtn?.addEventListener('click', () => setZoom100(false));
+  els.zoomBtn?.addEventListener('click', () => setZoom100(!state.zoom100));
+  els.gridBtn?.addEventListener('click', () => setGrid(!state.showGrid));
+  els.fullBtn?.addEventListener('click', toggleFullscreen);
+  els.moreBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleDevMenu();
+  });
+  document.addEventListener('click', (e) => {
+    if (els.devMenu && !els.devMenu.hidden && !e.target.closest('#dev-menu, #btn-more')) toggleDevMenu(false);
+  });
+  document.addEventListener('fullscreenchange', () => {
+    syncDevTools();
+    scheduleRender();
+  });
+  if (els.originalBtn) {
+    els.originalBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      try { els.originalBtn.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+      startHoldOriginal(e);
+    });
+    const end = () => endHoldOriginal();
+    els.originalBtn.addEventListener('pointerup', end);
+    els.originalBtn.addEventListener('pointercancel', end);
+    els.originalBtn.addEventListener('lostpointercapture', end);
+  }
+  const syncFlipButtons = () => {
+    if (!state.current) return;
+    const ed = ensureEdit(state.current);
+    els.flipH?.classList.toggle('on', ed.flipH);
+    els.flipV?.classList.toggle('on', ed.flipV);
+    els.geomLock.checked = state.geomLock;
+  };
+  els.flipH?.addEventListener('click', () => {
+    if (!state.current) return;
+    const id = state.current;
+    const ed = ensureEdit(id);
+    const before = cloneEdit(ed);
+    ed.flipH = !ed.flipH;
+    commitHistory(id, 'hist.geom', before);
+    syncFlipButtons();
+    scheduleRender();
+    saveSoon();
+  });
+  els.flipV?.addEventListener('click', () => {
+    if (!state.current) return;
+    const id = state.current;
+    const ed = ensureEdit(id);
+    const before = cloneEdit(ed);
+    ed.flipV = !ed.flipV;
+    commitHistory(id, 'hist.geom', before);
+    syncFlipButtons();
+    scheduleRender();
+    saveSoon();
+  });
+  els.geomLock?.addEventListener('change', () => {
+    state.geomLock = els.geomLock.checked;
+  });
+  syncFlipButtons();
+
+  els.copyBtn.addEventListener('click', () => { toggleDevMenu(false); openCopyDialog(); });
+  els.pasteBtn.addEventListener('click', () => { toggleDevMenu(false); openPasteDialog(); });
+  els.versionsBtn.addEventListener('click', () => { toggleDevMenu(false); openVersions(); });
 
   els.export.addEventListener('click', exportPhoto);
   els.exportVideo.addEventListener('click', openVideoExport);

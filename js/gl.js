@@ -25,6 +25,17 @@ uniform vec3 u_grade[4];
 uniform float u_gradeBlend, u_gradeBalance;
 uniform sampler2D u_curve;
 uniform float u_curveOn;
+uniform float u_glow, u_glowRadius, u_glowThreshold, u_glowSoft, u_glowProtect;
+uniform float u_bloom, u_bloomRadius, u_bloomThreshold;
+uniform float u_diffusion, u_diffusionRadius, u_diffusionSoft;
+uniform float u_halation, u_halationRadius, u_halationThreshold, u_halationHue;
+uniform float u_motion, u_motionAngle, u_motionLength;
+uniform float u_streak, u_streakAngle, u_streakLength;
+uniform float u_texture, u_clarity, u_dehaze;
+uniform float u_sharp, u_sharpRadius, u_sharpDetail, u_sharpMask;
+uniform float u_nrL, u_nrLDetail, u_nrLContrast, u_nrC, u_nrCDetail, u_nrCSmooth;
+uniform float u_ca, u_vigCorr, u_distort;
+uniform float u_rot, u_flipH, u_flipV, u_perspV, u_perspH;
 
 /* Array constructors such as float[4](a,b,c,d) crash the GLSL compiler on a
    number of Android GPUs (ANGLE reports "s0032: no default precision defined
@@ -146,9 +157,80 @@ vec3 applyCurve(vec3 c) {
   return vec3(r, g, b);
 }
 
+/* ---- crop-free geometry (rotation / flips / perspective / distortion) ---- */
+vec2 warpUV(vec2 uv) {
+  vec2 p = uv - 0.5;
+  if (u_flipH > 0.5) p.x = -p.x;
+  if (u_flipV > 0.5) p.y = -p.y;
+  float asp = u_res.x / max(u_res.y, 1.0);
+  vec2 pa = p * vec2(asp, 1.0);
+  float a = radians(u_rot);
+  float cs = cos(a), sn = sin(a);
+  pa = vec2(cs * pa.x - sn * pa.y, sn * pa.x + cs * pa.y);
+  p = pa / vec2(asp, 1.0);
+  p.x *= 1.0 + u_perspV * p.y * 1.6;
+  p.y *= 1.0 + u_perspH * p.x * 1.6;
+  float r2 = dot(p, p);
+  p *= 1.0 + u_distort * 0.6 * r2;
+  return p + 0.5;
+}
+
+vec3 tapUV(vec2 uv) { return texture(u_tex, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb; }
+
+/* 5x5 box blur at a pixel radius; every creative effect samples the source. */
+vec3 blurBox(vec2 uv, float radPx) {
+  if (radPx < 0.75) return tapUV(uv);
+  vec3 acc = vec3(0.0);
+  float stepPx = radPx * 0.5;
+  for (int i = -2; i <= 2; i++) {
+    for (int j = -2; j <= 2; j++) {
+      acc += tapUV(uv + vec2(float(i), float(j)) * stepPx / u_res);
+    }
+  }
+  return acc / 25.0;
+}
+
+vec3 blurHi(vec2 uv, float radPx, float thr) {
+  vec3 acc = vec3(0.0);
+  float stepPx = max(radPx, 1.0) * 0.5;
+  for (int i = -2; i <= 2; i++) {
+    for (int j = -2; j <= 2; j++) {
+      vec3 t = tapUV(uv + vec2(float(i), float(j)) * stepPx / u_res);
+      acc += max(t - thr, 0.0);
+    }
+  }
+  return acc / 25.0;
+}
+
+vec3 dirBlur(vec2 uv, float angDeg, float lenPx, float thr) {
+  float a = radians(angDeg);
+  vec2 dir = vec2(cos(a), sin(a)) * max(lenPx, 0.5) / u_res;
+  vec3 acc = vec3(0.0);
+  float ws = 0.0;
+  for (int i = -4; i <= 4; i++) {
+    float w = 1.0 - abs(float(i)) / 5.0;
+    vec3 t = tapUV(uv + dir * (float(i) * 0.25));
+    if (thr > 0.0) t = max(t - thr, 0.0);
+    acc += t * w;
+    ws += w;
+  }
+  return acc / ws;
+}
+
+vec3 hueTint(float h) { return hsl2rgb(vec3(fract(h), 0.85, 0.55)); }
+
 void main() {
-  vec3 c = texture(u_tex, v_uv).rgb;
-  if (u_bypass > 0.5) { outColor = vec4(c, 1.0); return; }
+  if (u_bypass > 0.5) { outColor = vec4(tapUV(v_uv), 1.0); return; }
+  vec2 uv = warpUV(v_uv);
+  bool inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
+  vec3 c0 = inside ? tapUV(uv) : vec3(0.0);
+  if (inside && u_ca > 0.001) {
+    vec2 d = uv - 0.5;
+    float k = u_ca * 0.0025;
+    c0.r = tapUV(clamp(0.5 + d * (1.0 - k), vec2(0.0005), vec2(0.9995))).r;
+    c0.b = tapUV(clamp(0.5 + d * (1.0 + k), vec2(0.0005), vec2(0.9995))).b;
+  }
+  vec3 c = c0;
 
   vec3 l = toLinear(c);
   l.r *= 1.0 + 0.35 * u_temp;
@@ -177,10 +259,82 @@ void main() {
   c = applyGrading(c);
   if (u_curveOn > 0.5) c = applyCurve(c);
 
+  /* ---- detail ---- */
+  if (u_sharp > 0.001) {
+    float rad = clamp(max(u_res.y * 0.0009 * (0.5 + u_sharpRadius * 0.35), 1.25), 1.25, 40.0);
+    vec3 hp = c0 - blurBox(uv, rad);
+    float edge = smoothstep(0.02, 0.18, abs(luma(hp)));
+    float mask = mix(1.0, edge, u_sharpMask);
+    c += hp * u_sharp * (0.6 + 0.9 * u_sharpDetail) * mask * 2.2;
+  }
+  if (u_nrL > 0.001) {
+    float rad = clamp(u_res.y * 0.0012 * (0.5 + u_nrLDetail), 0.6, 40.0);
+    vec3 bl = blurBox(uv, rad);
+    float lc = luma(c);
+    float lb = luma(bl);
+    float edge = smoothstep(0.05, 0.25, abs(lc - lb)) * (1.0 - u_nrLContrast);
+    c += (lb - lc) * u_nrL * 0.7 * (1.0 - edge);
+  }
+  if (u_nrC > 0.001) {
+    float rad = clamp(u_res.y * 0.0016 * (0.5 + u_nrCDetail), 0.8, 60.0);
+    vec3 bl = blurBox(uv, rad);
+    vec3 chroma2 = (bl - luma(bl)) * (1.0 - u_nrCSmooth * 0.5);
+    c = mix(c, vec3(luma(c)) + chroma2, u_nrC * 0.65);
+  }
+
+  /* ---- creative effects ---- */
+  if (u_texture != 0.0) {
+    vec3 hp = c0 - blurBox(uv, u_res.y * 0.0012);
+    c += hp * u_texture * 1.2;
+  }
+  if (u_clarity != 0.0) {
+    vec3 hp = c0 - blurBox(uv, u_res.y * 0.02);
+    float w = 4.0 * clamp(luma(c), 0.0, 1.0) * (1.0 - clamp(luma(c), 0.0, 1.0));
+    c += hp * u_clarity * 1.6 * w;
+  }
+  if (u_dehaze > 0.0) {
+    float k = u_dehaze * 0.35;
+    c = (c - vec3(k * 0.4)) / max(1.0 - k * 0.55, 0.2);
+    c = luma(c) + (c - luma(c)) * (1.0 + u_dehaze * 0.35);
+  } else if (u_dehaze < 0.0) {
+    c = mix(c, vec3(0.55, 0.57, 0.60), -u_dehaze * 0.35);
+  }
+  if (u_glow > 0.001) {
+    float rad = clamp(u_res.y * 0.0018 * (u_glowRadius * 0.5 + 8.0), 1.0, u_res.y * 0.3);
+    vec3 gb = blurHi(uv, rad, u_glowThreshold);
+    float prot = 1.0 - u_glowProtect * smoothstep(0.6, 1.0, luma(c));
+    c += gb * u_glow * (0.5 + u_glowSoft) * 1.15 * prot;
+  }
+  if (u_bloom > 0.001) {
+    float rad = clamp(u_res.y * 0.0012 * (u_bloomRadius * 0.5 + 6.0), 1.0, u_res.y * 0.2);
+    vec3 gb = blurHi(uv, rad, u_bloomThreshold);
+    c += gb * u_bloom * 1.7;
+  }
+  if (u_diffusion > 0.001) {
+    float rad = clamp(u_res.y * 0.0016 * (u_diffusionRadius * 0.5 + 10.0), 1.0, u_res.y * 0.3);
+    vec3 bl = blurBox(uv, rad);
+    float d = u_diffusion * (0.5 + u_diffusionSoft * 0.5) * 0.6;
+    c = c * (1.0 - d) + bl * d;
+  }
+  if (u_halation > 0.001) {
+    float rad = clamp(u_res.y * 0.0014 * (u_halationRadius * 0.5 + 8.0), 1.0, u_res.y * 0.25);
+    vec3 gb = blurHi(uv, rad, u_halationThreshold);
+    c += gb * hueTint(u_halationHue) * u_halation * 1.5;
+  }
+  if (u_motion > 0.001) {
+    vec3 mb = dirBlur(uv, u_motionAngle, u_res.y * 0.0009 * u_motionLength, 0.0);
+    c = mix(c, mb, u_motion * 0.7);
+  }
+  if (u_streak > 0.001) {
+    vec3 sb = dirBlur(uv, u_streakAngle, u_res.y * 0.0012 * u_streakLength, 0.75);
+    c += sb * u_streak * 1.6;
+  }
+
   vec2 d = v_uv - 0.5;
   d.x *= u_res.x / u_res.y;
   float dist = length(d) / 0.7071;
   c *= 1.0 - u_vignette * smoothstep(0.35, 1.0, dist) * 0.9;
+  c *= 1.0 + u_vigCorr * smoothstep(0.25, 1.0, dist) * 0.6;
 
   if (u_grain > 0.001) {
     c += (hash(v_uv * u_res + 17.0) - 0.5) * u_grain * 0.18;
@@ -194,6 +348,17 @@ const UNIFORMS = [
   'u_bw', 'u_bypass', 'u_res', 'u_tex',
   'u_hslHue', 'u_hslSat', 'u_hslLum', 'u_grade', 'u_gradeBlend', 'u_gradeBalance',
   'u_curve', 'u_curveOn',
+  'u_glow', 'u_glowRadius', 'u_glowThreshold', 'u_glowSoft', 'u_glowProtect',
+  'u_bloom', 'u_bloomRadius', 'u_bloomThreshold',
+  'u_diffusion', 'u_diffusionRadius', 'u_diffusionSoft',
+  'u_halation', 'u_halationRadius', 'u_halationThreshold', 'u_halationHue',
+  'u_motion', 'u_motionAngle', 'u_motionLength',
+  'u_streak', 'u_streakAngle', 'u_streakLength',
+  'u_texture', 'u_clarity', 'u_dehaze',
+  'u_sharp', 'u_sharpRadius', 'u_sharpDetail', 'u_sharpMask',
+  'u_nrL', 'u_nrLDetail', 'u_nrLContrast', 'u_nrC', 'u_nrCDetail', 'u_nrCSmooth',
+  'u_ca', 'u_vigCorr', 'u_distort',
+  'u_rot', 'u_flipH', 'u_flipV', 'u_perspV', 'u_perspH',
 ];
 
 const ZERO8 = new Float32Array(8);
@@ -400,6 +565,48 @@ export class Renderer {
     gl.uniform3fv(this.u.u_grade, p.grade || DEFAULT_GRADE);
     gl.uniform1f(this.u.u_gradeBlend, p.gradeBlend ?? 0.5);
     gl.uniform1f(this.u.u_gradeBalance, p.gradeBalance || 0);
+    gl.uniform1f(this.u.u_glow, p.glow || 0);
+    gl.uniform1f(this.u.u_glowRadius, p.glowRadius ?? 30);
+    gl.uniform1f(this.u.u_glowThreshold, p.glowThreshold ?? 0.6);
+    gl.uniform1f(this.u.u_glowSoft, p.glowSoft ?? 0.5);
+    gl.uniform1f(this.u.u_glowProtect, p.glowProtect ?? 0.3);
+    gl.uniform1f(this.u.u_bloom, p.bloom || 0);
+    gl.uniform1f(this.u.u_bloomRadius, p.bloomRadius ?? 25);
+    gl.uniform1f(this.u.u_bloomThreshold, p.bloomThreshold ?? 0.72);
+    gl.uniform1f(this.u.u_diffusion, p.diffusion || 0);
+    gl.uniform1f(this.u.u_diffusionRadius, p.diffusionRadius ?? 40);
+    gl.uniform1f(this.u.u_diffusionSoft, p.diffusionSoft ?? 0.5);
+    gl.uniform1f(this.u.u_halation, p.halation || 0);
+    gl.uniform1f(this.u.u_halationRadius, p.halationRadius ?? 30);
+    gl.uniform1f(this.u.u_halationThreshold, p.halationThreshold ?? 0.65);
+    gl.uniform1f(this.u.u_halationHue, p.halationHue ?? 0.06);
+    gl.uniform1f(this.u.u_motion, p.motion || 0);
+    gl.uniform1f(this.u.u_motionAngle, p.motionAngle || 0);
+    gl.uniform1f(this.u.u_motionLength, p.motionLength ?? 20);
+    gl.uniform1f(this.u.u_streak, p.streak || 0);
+    gl.uniform1f(this.u.u_streakAngle, p.streakAngle || 0);
+    gl.uniform1f(this.u.u_streakLength, p.streakLength ?? 40);
+    gl.uniform1f(this.u.u_texture, p.texture || 0);
+    gl.uniform1f(this.u.u_clarity, p.clarity || 0);
+    gl.uniform1f(this.u.u_dehaze, p.dehaze || 0);
+    gl.uniform1f(this.u.u_sharp, p.sharp || 0);
+    gl.uniform1f(this.u.u_sharpRadius, p.sharpRadius ?? 1);
+    gl.uniform1f(this.u.u_sharpDetail, p.sharpDetail ?? 0.25);
+    gl.uniform1f(this.u.u_sharpMask, p.sharpMask || 0);
+    gl.uniform1f(this.u.u_nrL, p.nrL || 0);
+    gl.uniform1f(this.u.u_nrLDetail, p.nrLDetail ?? 0.5);
+    gl.uniform1f(this.u.u_nrLContrast, p.nrLContrast || 0);
+    gl.uniform1f(this.u.u_nrC, p.nrC || 0);
+    gl.uniform1f(this.u.u_nrCDetail, p.nrCDetail ?? 0.5);
+    gl.uniform1f(this.u.u_nrCSmooth, p.nrCSmooth ?? 0.5);
+    gl.uniform1f(this.u.u_ca, p.ca || 0);
+    gl.uniform1f(this.u.u_vigCorr, p.vigCorr || 0);
+    gl.uniform1f(this.u.u_distort, p.distort || 0);
+    gl.uniform1f(this.u.u_rot, p.rot || 0);
+    gl.uniform1f(this.u.u_flipH, p.flipH || 0);
+    gl.uniform1f(this.u.u_flipV, p.flipV || 0);
+    gl.uniform1f(this.u.u_perspV, p.perspV || 0);
+    gl.uniform1f(this.u.u_perspH, p.perspH || 0);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -474,6 +681,111 @@ function lutSample(lut, ch, v) {
   return (a + (b - a) * f) / 255;
 }
 
+function makeBlur(src, w, h, radPx, thr) {
+  const f = Math.max(1, Math.min(6, Math.round(Math.min(w, h) / 220)));
+  const bw = Math.max(1, Math.ceil(w / f));
+  const bh = Math.max(1, Math.ceil(h / f));
+  const small = new Float32Array(bw * bh * 3);
+  for (let by = 0; by < bh; by++) {
+    for (let bx = 0; bx < bw; bx++) {
+      let sr = 0, sg = 0, sb = 0, n = 0;
+      const y1 = Math.min(h, by * f + f);
+      const x1 = Math.min(w, bx * f + f);
+      for (let y = by * f; y < y1; y++) {
+        for (let x = bx * f; x < x1; x++) {
+          const i = (y * w + x) * 4;
+          sr += src[i]; sg += src[i + 1]; sb += src[i + 2]; n++;
+        }
+      }
+      if (!n) n = 1;
+      const o = (by * bw + bx) * 3;
+      small[o] = Math.max(sr / n - (thr || 0) * 255, 0);
+      small[o + 1] = Math.max(sg / n - (thr || 0) * 255, 0);
+      small[o + 2] = Math.max(sb / n - (thr || 0) * 255, 0);
+    }
+  }
+  const rad = Math.max(1, Math.round(radPx / f));
+  const tmp = new Float32Array(bw * bh * 3);
+  const out = new Float32Array(bw * bh * 3);
+  const pre = new Float32Array(Math.max(bw, bh) + 1);
+  for (let y = 0; y < bh; y++) {
+    for (let c = 0; c < 3; c++) {
+      for (let x = 0; x < bw; x++) pre[x + 1] = pre[x] + small[(y * bw + x) * 3 + c];
+      for (let x = 0; x < bw; x++) {
+        const x0 = Math.max(0, x - rad);
+        const x1 = Math.min(bw, x + rad + 1);
+        tmp[(y * bw + x) * 3 + c] = (pre[x1] - pre[x0]) / (x1 - x0);
+      }
+      pre.fill(0, 0, bw + 1);
+    }
+  }
+  for (let x = 0; x < bw; x++) {
+    for (let c = 0; c < 3; c++) {
+      for (let y = 0; y < bh; y++) pre[y + 1] = pre[y] + tmp[(y * bw + x) * 3 + c];
+      for (let y = 0; y < bh; y++) {
+        const y0 = Math.max(0, y - rad);
+        const y1 = Math.min(bh, y + rad + 1);
+        out[(y * bw + x) * 3 + c] = (pre[y1] - pre[y0]) / (y1 - y0);
+      }
+      pre.fill(0, 0, bh + 1);
+    }
+  }
+  return { buf: out, bw, bh };
+}
+
+function sampleBlur(b, u, v) {
+  const x = clamp01(u) * (b.bw - 1);
+  const y = clamp01(v) * (b.bh - 1);
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const x1 = Math.min(b.bw - 1, x0 + 1), y1 = Math.min(b.bh - 1, y0 + 1);
+  const fx = x - x0, fy = y - y0;
+  const out = [0, 0, 0];
+  for (let c = 0; c < 3; c++) {
+    const a = b.buf[(y0 * b.bw + x0) * 3 + c];
+    const bb = b.buf[(y0 * b.bw + x1) * 3 + c];
+    const cc = b.buf[(y1 * b.bw + x0) * 3 + c];
+    const dd = b.buf[(y1 * b.bw + x1) * 3 + c];
+    out[c] = (a + (bb - a) * fx) * (1 - fy) + (cc + (dd - cc) * fx) * fy;
+  }
+  return out;
+}
+
+function sampleSrc(src, w, h, u, v, out) {
+  const x = clamp01(u) * (w - 1);
+  const y = clamp01(v) * (h - 1);
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const x1 = Math.min(w - 1, x0 + 1), y1 = Math.min(h - 1, y0 + 1);
+  const fx = x - x0, fy = y - y0;
+  for (let c = 0; c < 3; c++) {
+    const a = src[(y0 * w + x0) * 4 + c];
+    const bb = src[(y0 * w + x1) * 4 + c];
+    const cc = src[(y1 * w + x0) * 4 + c];
+    const dd = src[(y1 * w + x1) * 4 + c];
+    out[c] = ((a + (bb - a) * fx) * (1 - fy) + (cc + (dd - cc) * fx) * fy) / 255;
+  }
+  return out;
+}
+
+function warpPoint(u, v, p, aspect) {
+  let px = u - 0.5;
+  let py = v - 0.5;
+  if (p.flipH) px = -px;
+  if (p.flipV) py = -py;
+  let ax = px * aspect;
+  let ay = py;
+  const a = (p.rot || 0) * Math.PI / 180;
+  const cs = Math.cos(a), sn = Math.sin(a);
+  const rx = cs * ax - sn * ay;
+  const ry = sn * ax + cs * ay;
+  px = rx / aspect;
+  py = ry;
+  px *= 1 + (p.perspV || 0) * py * 1.6;
+  py *= 1 + (p.perspH || 0) * px * 1.6;
+  const r2 = px * px + py * py;
+  const k = 1 + (p.distort || 0) * 0.6 * r2;
+  return [px * k + 0.5, py * k + 0.5];
+}
+
 function applyPipeline(data, width, height, p, bypass, lut, y0 = 0, y1 = height) {
   const ev = p.ev || 0;
   const temp = p.temp || 0;
@@ -495,16 +807,53 @@ function applyPipeline(data, width, height, p, bypass, lut, y0 = 0, y1 = height)
   const gradeBlend = p.gradeBlend ?? 0.5;
   const gradeBalance = p.gradeBalance || 0;
   const evGain = Math.pow(2, ev);
+  const ca = p.ca || 0;
+  const geometry = !bypass && !!(p.rot || p.flipH || p.flipV || p.perspV || p.perspH || p.distort);
+  const fxOn = !!(p.glow || p.bloom || p.diffusion || p.halation || p.texture || p.clarity ||
+    p.dehaze || p.motion || p.streak || p.sharp || p.nrL || p.nrC);
+  const sampling = !bypass && (geometry || ca > 0 || fxOn);
+  const src = sampling ? data.slice() : data;
+  const out = sampling ? new Uint8ClampedArray(data.length) : data;
+  const aspect = width / Math.max(height, 1);
+  const blurCache = new Map();
+  const blurAt = (radPx, thr = 0) => {
+    const key = `${Math.round(radPx)}:${Math.round(thr * 255)}`;
+    let b = blurCache.get(key);
+    if (!b) { b = makeBlur(src, width, height, radPx, thr); blurCache.set(key, b); }
+    return b;
+  };
   const W = [0, 0, 0, 1];
   const rgb = [0, 0, 0];
+  const base = [0, 0, 0];
+  const vigCorr = p.vigCorr || 0;
 
   for (let y = y0; y < y1; y++) {
     const v = (y + 0.5) / height;
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
-      let r = data[i] / 255;
-      let g = data[i + 1] / 255;
-      let b = data[i + 2] / 255;
+      const u = (x + 0.5) / width;
+      let su = u, sv = v;
+      let br, bg, bb;
+      if (geometry) {
+        const wpt = warpPoint(u, v, p, aspect);
+        su = wpt[0]; sv = wpt[1];
+        if (su < 0 || su > 1 || sv < 0 || sv > 1) { br = bg = bb = 0; }
+        else {
+          sampleSrc(src, width, height, su, sv, base);
+          br = base[0]; bg = base[1]; bb = base[2];
+        }
+      } else {
+        br = src[i] / 255; bg = src[i + 1] / 255; bb = src[i + 2] / 255;
+      }
+      if (!bypass && ca > 0 && (su >= 0 && su <= 1 && sv >= 0 && sv <= 1)) {
+        const kk = ca * 0.0025;
+        const dx = su - 0.5, dy = sv - 0.5;
+        sampleSrc(src, width, height, 0.5 + dx * (1 - kk), 0.5 + dy * (1 - kk), base);
+        br = base[0];
+        sampleSrc(src, width, height, 0.5 + dx * (1 + kk), 0.5 + dy * (1 + kk), base);
+        bb = base[2];
+      }
+      let r = br, g = bg, b = bb;
       if (!bypass) {
         let lr = Math.pow(Math.max(r, 0), 2.2);
         let lg = Math.pow(Math.max(g, 0), 2.2);
@@ -615,12 +964,136 @@ function applyPipeline(data, width, height, p, bypass, lut, y0 = 0, y1 = height)
           b = lutSample(lut, 2, b);
         }
 
-        let dx = (x + 0.5) / width - 0.5;
+        if (fxOn) {
+          const lumC = clamp01(luminance(r, g, b));
+          if (p.sharp > 0.001) {
+            const rad = Math.max(1.25, Math.min(40, height * 0.0009 * (0.5 + (p.sharpRadius ?? 1) * 0.35)));
+            const bl = sampleBlur(blurAt(rad), su, sv);
+            const hp = [br - bl[0] / 255, bg - bl[1] / 255, bb - bl[2] / 255];
+            const edge = smoothstep(0.02, 0.18, Math.abs(luminance(hp[0], hp[1], hp[2])));
+            const mask = (1 - (p.sharpMask || 0)) + (p.sharpMask || 0) * edge;
+            const k = p.sharp * (0.6 + 0.9 * (p.sharpDetail ?? 0.25)) * mask * 2.2;
+            r += hp[0] * k; g += hp[1] * k; b += hp[2] * k;
+          }
+          if (p.nrL > 0.001) {
+            const rad = Math.max(0.6, Math.min(40, height * 0.0012 * (0.5 + (p.nrLDetail ?? 0.5))));
+            const bl = sampleBlur(blurAt(rad), su, sv);
+            const lbB = luminance(bl[0], bl[1], bl[2]) / 255;
+            const lc = luminance(r, g, b);
+            const edge = smoothstep(0.05, 0.25, Math.abs(lc - lbB)) * (1 - (p.nrLContrast || 0));
+            const k = p.nrL * 0.7 * (1 - edge);
+            r += (lbB - lc) * k; g += (lbB - lc) * k; b += (lbB - lc) * k;
+          }
+          if (p.nrC > 0.001) {
+            const rad = Math.max(0.8, Math.min(60, height * 0.0016 * (0.5 + (p.nrCDetail ?? 0.5))));
+            const bl = sampleBlur(blurAt(rad), su, sv);
+            const blL = luminance(bl[0], bl[1], bl[2]) / 255;
+            const sc = 1 - (p.nrCSmooth || 0.5) * 0.5;
+            const k = p.nrC * 0.65;
+            const lc = luminance(r, g, b);
+            r = r + ((lc + (bl[0] / 255 - blL) * sc) - r) * k;
+            g = g + ((lc + (bl[1] / 255 - blL) * sc) - g) * k;
+            b = b + ((lc + (bl[2] / 255 - blL) * sc) - b) * k;
+          }
+          if (p.texture) {
+            const bl = sampleBlur(blurAt(height * 0.0012), su, sv);
+            const k = p.texture * 1.2;
+            r += (br - bl[0] / 255) * k;
+            g += (bg - bl[1] / 255) * k;
+            b += (bb - bl[2] / 255) * k;
+          }
+          if (p.clarity) {
+            const bl = sampleBlur(blurAt(height * 0.02), su, sv);
+            const w = 4 * clamp01(luminance(r, g, b)) * (1 - clamp01(luminance(r, g, b)));
+            const k = p.clarity * 1.6 * w;
+            r += (br - bl[0] / 255) * k;
+            g += (bg - bl[1] / 255) * k;
+            b += (bb - bl[2] / 255) * k;
+          }
+          if (p.dehaze > 0) {
+            const k = p.dehaze * 0.35;
+            r = (r - k * 0.4) / Math.max(1 - k * 0.55, 0.2);
+            g = (g - k * 0.4) / Math.max(1 - k * 0.55, 0.2);
+            b = (b - k * 0.4) / Math.max(1 - k * 0.55, 0.2);
+            const lc = luminance(r, g, b);
+            r = lc + (r - lc) * (1 + p.dehaze * 0.35);
+            g = lc + (g - lc) * (1 + p.dehaze * 0.35);
+            b = lc + (b - lc) * (1 + p.dehaze * 0.35);
+          } else if (p.dehaze < 0) {
+            const k = -p.dehaze * 0.35;
+            r = r + (0.55 - r) * k; g = g + (0.57 - g) * k; b = b + (0.6 - b) * k;
+          }
+          if (p.glow > 0.001) {
+            const rad = Math.max(1, Math.min(height * 0.3, height * 0.0018 * ((p.glowRadius ?? 30) * 0.5 + 8)));
+            const bl = sampleBlur(blurAt(rad, p.glowThreshold ?? 0.6), su, sv);
+            const prot = 1 - (p.glowProtect || 0) * smoothstep(0.6, 1, lumC);
+            const k = p.glow * (0.5 + (p.glowSoft ?? 0.5)) * 1.15 * prot / 255;
+            r += bl[0] * k; g += bl[1] * k; b += bl[2] * k;
+          }
+          if (p.bloom > 0.001) {
+            const rad = Math.max(1, Math.min(height * 0.2, height * 0.0012 * ((p.bloomRadius ?? 25) * 0.5 + 6)));
+            const bl = sampleBlur(blurAt(rad, p.bloomThreshold ?? 0.72), su, sv);
+            const k = p.bloom * 1.7 / 255;
+            r += bl[0] * k; g += bl[1] * k; b += bl[2] * k;
+          }
+          if (p.diffusion > 0.001) {
+            const rad = Math.max(1, Math.min(height * 0.3, height * 0.0016 * ((p.diffusionRadius ?? 40) * 0.5 + 10)));
+            const bl = sampleBlur(blurAt(rad), su, sv);
+            const k = p.diffusion * (0.5 + (p.diffusionSoft ?? 0.5) * 0.5) * 0.6;
+            r = r * (1 - k) + (bl[0] / 255) * k;
+            g = g * (1 - k) + (bl[1] / 255) * k;
+            b = b * (1 - k) + (bl[2] / 255) * k;
+          }
+          if (p.halation > 0.001) {
+            const rad = Math.max(1, Math.min(height * 0.25, height * 0.0014 * ((p.halationRadius ?? 30) * 0.5 + 8)));
+            const bl = sampleBlur(blurAt(rad, p.halationThreshold ?? 0.65), su, sv);
+            hslToRgb(fract(p.halationHue ?? 0.06), 0.85, 0.55, rgb);
+            const k = p.halation * 1.5 / 255;
+            r += bl[0] * rgb[0] * k; g += bl[1] * rgb[1] * k; b += bl[2] * rgb[2] * k;
+          }
+          if (p.motion > 0.001) {
+            const a = (p.motionAngle || 0) * Math.PI / 180;
+            const len = height * 0.0009 * (p.motionLength ?? 20);
+            const dx = Math.cos(a) * len / width;
+            const dy = Math.sin(a) * len / height;
+            let mr = 0, mg = 0, mb = 0, ws = 0;
+            for (let kk = -4; kk <= 4; kk++) {
+              const w = 1 - Math.abs(kk) / 5;
+              sampleSrc(src, width, height, su + dx * kk * 0.25, sv + dy * kk * 0.25, base);
+              mr += base[0] * w; mg += base[1] * w; mb += base[2] * w; ws += w;
+            }
+            const k = p.motion * 0.7;
+            r = r + (mr / ws - r) * k;
+            g = g + (mg / ws - g) * k;
+            b = b + (mb / ws - b) * k;
+          }
+          if (p.streak > 0.001) {
+            const a = (p.streakAngle || 0) * Math.PI / 180;
+            const len = height * 0.0012 * (p.streakLength ?? 40);
+            const dx = Math.cos(a) * len / width;
+            const dy = Math.sin(a) * len / height;
+            let mr = 0, mg = 0, mb = 0, ws = 0;
+            for (let kk = -4; kk <= 4; kk++) {
+              const w = 1 - Math.abs(kk) / 5;
+              sampleSrc(src, width, height, su + dx * kk * 0.25, sv + dy * kk * 0.25, base);
+              mr += Math.max(base[0] - 0.75, 0) * w;
+              mg += Math.max(base[1] - 0.75, 0) * w;
+              mb += Math.max(base[2] - 0.75, 0) * w;
+              ws += w;
+            }
+            const k = p.streak * 1.6;
+            r += (mr / ws) * k; g += (mg / ws) * k; b += (mb / ws) * k;
+          }
+        }
+
+        let dx = u - 0.5;
         const dy = v - 0.5;
         dx *= width / height;
         const dist = Math.sqrt(dx * dx + dy * dy) / 0.7071;
         const vig = 1 - vignette * smoothstep(0.35, 1, dist) * 0.9;
         r *= vig; g *= vig; b *= vig;
+        const vc = 1 + vigCorr * smoothstep(0.25, 1, dist) * 0.6;
+        r *= vc; g *= vc; b *= vc;
 
         if (grain > 0.001) {
           const n = shaderHash(x + 17.5, y + 17.5) - 0.5;
@@ -629,12 +1102,13 @@ function applyPipeline(data, width, height, p, bypass, lut, y0 = 0, y1 = height)
           b += n * grain * 0.18;
         }
       }
-      data[i] = clamp01(r) * 255;
-      data[i + 1] = clamp01(g) * 255;
-      data[i + 2] = clamp01(b) * 255;
-      data[i + 3] = 255;
+      out[i] = clamp01(r) * 255;
+      out[i + 1] = clamp01(g) * 255;
+      out[i + 2] = clamp01(b) * 255;
+      out[i + 3] = 255;
     }
   }
+  if (sampling && out !== data) data.set(out);
 }
 
 export class Renderer2D {
