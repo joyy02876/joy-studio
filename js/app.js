@@ -1,15 +1,15 @@
-import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=54';
-import { createSlider } from './sliders.js?v=54';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=54';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=55';
+import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=57';
+import { createSlider } from './sliders.js?v=57';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=57';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=57';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=54';
-import { createWheel } from './wheels.js?v=54';
-import { CloudAccount } from './account.js?v=54';
+} from './library.js?v=57';
+import { createWheel } from './wheels.js?v=57';
+import { CloudAccount } from './account.js?v=57';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -28,7 +28,18 @@ const DETAIL_KEYS = [
   'nrColor', 'nrColorDetail', 'nrColorSmooth',
 ];
 const OPTICS_KEYS = ['ca', 'vigCorr'];
-const GEOMETRY_KEYS = ['rotate', 'perspV', 'perspH', 'distortion'];
+const GEOMETRY_KEYS = ['rotate', 'orientation', 'perspV', 'perspH', 'distortion'];
+const LENS_PROFILES = [
+  { name: 'Canon 24-70mm f/2.8 class', re: /canon.*(rf|ef).*24-70|24-70mm.*(canon|usm)/i, distort: 0.11, vig: 0.24 },
+  { name: 'Nikon Z 24-70mm f/2.8 class', re: /(nikon|nikkor).*(z\s*)?24-70|24-70mm.*(nikon|nikkor)/i, distort: 0.1, vig: 0.22 },
+  { name: 'Sony FE 24-70mm f/2.8 class', re: /sony.*(fe\s*)?24-70|fe\s*24-70mm/i, distort: 0.09, vig: 0.21 },
+  { name: 'Canon 50mm prime class', re: /canon.*\b50mm\b|\b(ef|rf)\s*50mm/i, distort: -0.04, vig: 0.17 },
+  { name: 'Nikon 50mm prime class', re: /(nikon|nikkor).*\b50mm\b/i, distort: -0.035, vig: 0.16 },
+  { name: 'Fujinon 23mm prime class', re: /(fujinon|fujifilm).*(xf\s*)?23mm/i, distort: 0.07, vig: 0.2 },
+  { name: 'Sigma 35mm prime class', re: /sigma.*35mm/i, distort: 0.05, vig: 0.18 },
+  { name: 'Phone wide camera', re: /(iphone|pixel|samsung|galaxy|sm-g|sm-s|pixel\s*\d)/i, distort: 0.16, vig: 0.3 },
+];
+const GENERIC_LENS = { name: 'Generic lens profile', distort: 0.07, vig: 0.14 };
 const NUMERIC_KEYS = [
   'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks',
   'temp', 'tint', 'vibrance', 'saturation', 'vignette', 'grain',
@@ -189,7 +200,7 @@ function newEdit() {
     nrColor: 0, nrColorDetail: 50, nrColorSmooth: 50,
     ca: 0, vigCorr: 0,
     rotate: 0, perspV: 0, perspH: 0, distortion: 0,
-    flipH: false, flipV: false,
+    flipH: false, flipV: false, orientation: 0, lensCorr: false,
     wbMode: 'shot',
     hsl: hslZero(), grading: gradeZero(), curves: identityCurves(),
     crop: { x: 0, y: 0, w: 1, h: 1 },
@@ -199,7 +210,7 @@ function newEdit() {
 const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
 
 const EDIT_RANGES = {
-  exposure: [-2, 2], rotate: [-45, 45],
+  exposure: [-2, 2], rotate: [-45, 45], orientation: [0, 3],
   sharpRadius: [0, 10], glowRadius: [0, 100], bloomRadius: [0, 100],
   diffusionRadius: [0, 100], halationRadius: [0, 100],
   motionAngle: [0, 360], streakAngle: [0, 360], halationHue: [0, 360],
@@ -279,9 +290,6 @@ const SLIDERS = [
   { group: 'detail', section: 'fx.nr', key: 'nrColor' },
   { group: 'detail', section: 'fx.nr', key: 'nrColorDetail', min: 0, max: 100, def: 50 },
   { group: 'detail', section: 'fx.nr', key: 'nrColorSmooth', min: 0, max: 100, def: 50 },
-
-  { group: 'optics', key: 'ca', min: 0, max: 100 },
-  { group: 'optics', key: 'vigCorr' },
 
   { group: 'geometry', section: 'fx.geom', key: 'rotate', min: -45, max: 45, step: 0.1,
     format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°` },
@@ -406,6 +414,9 @@ const els = {
   devMenu: $('#dev-menu'),
   gridOverlay: $('#grid-overlay'),
   flipH: $('#flip-h'),
+  rotCcw: $('#rot-ccw'),
+  rotCw: $('#rot-cw'),
+  rot180: $('#rot-180'),
   flipV: $('#flip-v'),
   geomLock: $('#geom-lock'),
   cropUi: $('#crop-ui'),
@@ -649,6 +660,8 @@ function applyHistEntry(id, entry) {
   saveStore();
   if (state.current === id) {
     state.preview = null;
+    rendererImage = null;
+    croppedCache = { key: '', src: null };
     syncPanel();
     scheduleRender();
     updateMeta(photoById(id));
@@ -869,12 +882,12 @@ const COPY_GROUPS = [
   { key: 'grading', label: 'cp.g.grading' },
   { key: 'effects', label: 'cp.g.effects', keys: ['vignette', 'grain', ...EFFECT_KEYS] },
   { key: 'detail', label: 'cp.g.detail', keys: DETAIL_KEYS },
-  { key: 'optics', label: 'cp.g.optics', keys: OPTICS_KEYS },
+  { key: 'optics', label: 'cp.g.optics', keys: [...OPTICS_KEYS, 'lensCorr'] },
   { key: 'crop', label: 'cp.g.crop' },
   { key: 'geometry', label: 'cp.g.geometry', keys: [...GEOMETRY_KEYS, 'flipH', 'flipV'] },
 ];
 let settingsClip = null;
-const BOOL_KEYS = new Set(['bw', 'flipH', 'flipV']);
+const BOOL_KEYS = new Set(['bw', 'flipH', 'flipV', 'lensCorr']);
 
 function copyAdj(edit, groups) {
   const adj = {};
@@ -928,6 +941,9 @@ const COMPAT_KEY = 'joy.gl2d';
 let currentImage = null;
 let rendererImage = null;
 let croppedCache = { key: '', src: null };
+let orientedCache = { key: '', src: null };
+let optRemoveCa = null;
+let optLensCorr = null;
 let cropDrag = null;
 let cropHistoryBefore = null;
 let renderQueued = false;
@@ -972,6 +988,8 @@ function normalizeEdit(raw = {}) {
   e.bw = !!raw.bw;
   e.flipH = !!raw.flipH;
   e.flipV = !!raw.flipV;
+  e.orientation = ((Math.round(Number(raw.orientation) || 0) % 4) + 4) % 4;
+  e.lensCorr = !!raw.lensCorr;
   e.wbMode = ['shot', 'auto', 'custom'].includes(raw.wbMode)
     ? raw.wbMode
     : (e.temp !== 0 || e.tint !== 0 ? 'custom' : 'shot');
@@ -1012,6 +1030,8 @@ function applyEdit(target, source) {
   target.bw = next.bw;
   target.flipH = next.flipH;
   target.flipV = next.flipV;
+  target.orientation = next.orientation;
+  target.lensCorr = next.lensCorr;
   target.wbMode = next.wbMode;
   target.curves = next.curves;
   target.hsl = next.hsl;
@@ -1038,8 +1058,32 @@ function loadImage(src) {
   return promise;
 }
 
-function toGL(edit) {
+function lensProfileFor(photo) {
+  const text = [photo?.lens, photo?.camera].filter(Boolean).join(' ').trim();
+  if (!text) return null;
+  for (const p of LENS_PROFILES) if (p.re.test(text)) return p;
+  return null;
+}
+
+function lensCorrectionFor(photo) {
+  const profile = lensProfileFor(photo);
+  if (profile) return { ...profile, matched: true };
+  return { ...GENERIC_LENS, matched: false };
+}
+
+function lensStatusText(edit, photo) {
+  if (!edit?.lensCorr) return t('optics.statusOff');
+  const profile = lensProfileFor(photo);
+  const ident = photo?.lens || photo?.camera || '';
+  if (profile) return t('optics.statusMatched', { profile: profile.name, lens: ident });
+  if (ident) return t('optics.statusGeneric', { lens: ident });
+  return t('optics.statusNoMeta');
+}
+
+function toGL(edit, photo = null) {
   const e = normalizeEdit(edit);
+  const p = photo || (state.current ? photoById(state.current) : null);
+  const lens = e.lensCorr ? lensCorrectionFor(p) : null;
   return {
     ev: e.exposure,
     contrast: e.contrast / 100,
@@ -1089,11 +1133,11 @@ function toGL(edit) {
     nrCDetail: e.nrColorDetail / 100,
     nrCSmooth: e.nrColorSmooth / 100,
     ca: e.ca / 100,
-    vigCorr: e.vigCorr / 100,
+    vigCorr: clamp(e.vigCorr / 100 + (lens ? lens.vig : 0), -1, 1),
     rot: e.rotate,
     perspV: e.perspV / 100,
     perspH: e.perspH / 100,
-    distort: e.distortion / 100,
+    distort: clamp(e.distortion / 100 + (lens ? lens.distort : 0), -1.5, 1.5),
     flipH: e.flipH ? 1 : 0,
     flipV: e.flipV ? 1 : 0,
     curveLut: compositeCurveLut(e.curves),
@@ -1363,10 +1407,44 @@ function cropSource(img, c) {
   return cv;
 }
 
+function orientationOf(edit) {
+  const q = Math.round(Number(edit?.orientation) || 0);
+  return ((q % 4) + 4) % 4;
+}
+
+function orientedSource(img, q) {
+  if (!img || !q) return img;
+  const cv = document.createElement('canvas');
+  cv.width = q % 2 ? img.height : img.width;
+  cv.height = q % 2 ? img.width : img.height;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return img;
+  ctx.imageSmoothingQuality = 'high';
+  if (q === 1) { ctx.translate(cv.width, 0); ctx.rotate(Math.PI / 2); }
+  else if (q === 2) { ctx.translate(cv.width, cv.height); ctx.rotate(Math.PI); }
+  else { ctx.translate(0, cv.height); ctx.rotate(-Math.PI / 2); }
+  ctx.drawImage(img, 0, 0);
+  return cv;
+}
+
+function editOrientedSource(edit) {
+  if (!currentImage) return null;
+  const q = orientationOf(edit);
+  const key = `${state.current}:${q}:${currentImage.width}x${currentImage.height}`;
+  if (orientedCache.key !== key) orientedCache = { key, src: orientedSource(currentImage, q) };
+  return orientedCache.src;
+}
+
+function orientedDims(img, edit) {
+  if (!img) return { w: 0, h: 0 };
+  return orientationOf(edit) % 2 ? { w: img.height, h: img.width } : { w: img.width, h: img.height };
+}
+
 function displaySource(edit) {
   const c = state.cropMode ? FULL_CROP : normCrop(edit.crop);
-  const key = `${state.current}:${c.x.toFixed(4)}:${c.y.toFixed(4)}:${c.w.toFixed(4)}:${c.h.toFixed(4)}`;
-  if (croppedCache.key !== key) croppedCache = { key, src: cropSource(currentImage, c) };
+  const base = editOrientedSource(edit);
+  const key = `${orientedCache.key}:${c.x.toFixed(4)}:${c.y.toFixed(4)}:${c.w.toFixed(4)}:${c.h.toFixed(4)}`;
+  if (croppedCache.key !== key) croppedCache = { key, src: cropSource(base, c) };
   return croppedCache.src;
 }
 
@@ -1382,7 +1460,7 @@ function draw() {
     rendererImage = src;
   }
   fitCanvas(src);
-  renderer.setParams(toGL(edit));
+  renderer.setParams(toGL(edit, state.current ? photoById(state.current) : null));
   renderer.setBypass(holdingOriginal);
   renderer.render();
   syncDevTools();
@@ -1503,13 +1581,14 @@ function setCrop(on) {
 function aspectValue() {
   const v = els.cropAspect.value;
   if (v === 'free') return 0;
-  if (v === 'orig') return currentImage ? currentImage.width / currentImage.height : 0;
+  if (v === 'orig') { const d = orientedDims(currentImage, ensureEdit(state.current)); return d.w && d.h ? d.w / d.h : 0; }
   return +v || 0;
 }
 
-function centeredAspect(a) {
+function centeredAspect(a, edit) {
   if (!a || !currentImage) return { ...FULL_CROP };
-  const k = (a * currentImage.height) / currentImage.width;
+  const d = orientedDims(currentImage, edit || ensureEdit(state.current));
+  const k = (a * d.h) / d.w;
   const h = Math.min(1, 1 / k);
   const w = Math.min(1, h * k);
   return { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
@@ -1519,8 +1598,9 @@ function setAspect() {
   if (!state.current) return;
   state.cropAspect = aspectValue();
   if (state.cropAspect) {
-    const before = cloneEdit(ensureEdit(state.current));
-    ensureEdit(state.current).crop = centeredAspect(state.cropAspect);
+    const ed = ensureEdit(state.current);
+    const before = cloneEdit(ed);
+    ed.crop = centeredAspect(state.cropAspect, ed);
     saveSoon();
     commitHistory(state.current, 'hist.crop', before);
   }
@@ -1530,7 +1610,8 @@ function setAspect() {
 function lockAspectRect(r, mode, s) {
   const a = state.geomLock ? state.cropAspect : 0;
   if (!a || mode === 'move' || !currentImage) return r;
-  const k = (a * currentImage.height) / currentImage.width;
+  const d = orientedDims(currentImage, ensureEdit(state.current));
+  const k = (a * d.h) / d.w;
   const MIN = 0.04;
   let w = mode === 'n' || mode === 's' ? r.h * k : r.w;
   if (mode.length === 2) {
@@ -2481,7 +2562,7 @@ async function jpegFor(p) {
   const src = p.originalUrl && !p.raw ? p.originalUrl : p.large;
   const img = await loadImage(src);
   const edit = ensureEdit(p.id);
-  const base = cropSource(img, normCrop(edit.crop));
+  const base = cropSource(orientedSource(img, orientationOf(edit)), normCrop(edit.crop));
   let w = base.width;
   let h = base.height;
   const maxDim = Math.max(w, h);
@@ -2490,7 +2571,7 @@ async function jpegFor(p) {
     w = Math.max(1, Math.round(w * s));
     h = Math.max(1, Math.round(h * s));
   }
-  const canvas = renderToCompat(base, toGL(edit), w, h);
+  const canvas = renderToCompat(base, toGL(edit, p), w, h);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
   canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
   if (!blob) throw new Error('JPEG encoding failed');
@@ -3120,14 +3201,15 @@ async function versionThumb(baseId, editId) {
   const img = await loadImage(base.preview);
   const edit = ensureEdit(editId);
   const cr = normCrop(edit.crop);
-  const src = isFullCrop(cr) ? img : cropSource(img, cr);
+  const oriented = orientedSource(img, orientationOf(edit));
+  const src = isFullCrop(cr) ? oriented : cropSource(oriented, cr);
   const scale = Math.min(1, 420 / Math.max(1, src.width));
   const w = Math.max(40, Math.round(src.width * scale));
   const h = Math.max(40, Math.round(src.height * scale));
   const r = getAltRenderer();
   r.resize(w, h);
   r.setImage(src);
-  r.setParams(toGL(edit));
+  r.setParams(toGL(edit, base));
   r.setBypass(false);
   r.render();
   return altCanvas.toDataURL('image/jpeg', 0.82);
@@ -5262,7 +5344,7 @@ const PP_GROUP_NUM = {
   color: ['vibrance', 'saturation', 'bw'],
   effects: ['vignette', 'grain', ...EFFECT_KEYS],
   detail: DETAIL_KEYS,
-  optics: OPTICS_KEYS,
+  optics: [...OPTICS_KEYS, 'lensCorr'],
   geometry: [...GEOMETRY_KEYS, 'flipH', 'flipV'],
 };
 
@@ -5493,6 +5575,7 @@ function applyPresetValues(target, adj, intensity = 100, opts = {}) {
   if (typeof adj.bw === 'boolean' && f >= 1) target.bw = adj.bw;
   if (typeof adj.flipH === 'boolean' && f >= 1) target.flipH = adj.flipH;
   if (typeof adj.flipV === 'boolean' && f >= 1) target.flipV = adj.flipV;
+  if (typeof adj.lensCorr === 'boolean' && f >= 1) target.lensCorr = adj.lensCorr;
   if (adj.hsl) {
     for (const c of HSL_KEYS) {
       const v = adj.hsl[c];
@@ -6333,11 +6416,20 @@ function drawCurve() {
       tab.classList.toggle('mod', !isIdentityCurve(curves[tab.dataset.ch]));
     }
   }
+  syncCurveHistoryButtons();
+}
+
+function syncCurveHistoryButtons() {
+  const h = state.current ? editHist[state.current] : null;
+  const ub = $('#curve-undo');
+  const rb = $('#curve-redo');
+  if (ub) ub.disabled = !(h && h.idx > 0);
+  if (rb) rb.disabled = !(h && h.idx < h.stack.length - 1);
 }
 
 function buildCurveGroup(host = els.panelScroll) {
   const g = makePanelGroup('curve', t('panel.groups.curve'),
-    `<button class="mini grp-act" id="curve-reset">${t('curve.reset')}</button>`);
+    `<span class="grp-acts"><button type="button" class="mini grp-act" id="curve-undo" title="${esc(t('curve.undo'))}" aria-label="${esc(t('curve.undo'))}">↶</button><button type="button" class="mini grp-act" id="curve-redo" title="${esc(t('curve.redo'))}" aria-label="${esc(t('curve.redo'))}">↷</button><button class="mini grp-act" id="curve-reset">${t('curve.reset')}</button></span>`);
   g.body.innerHTML = `<div class="curve-tabs">${CURVE_CHANNELS.map((ch) =>
       `<button class="curve-tab${ch === curveChannel ? ' on' : ''}" data-ch="${ch}" title="${esc(ch === 'rgb' ? t('curve.whiteTitle') : ch.toUpperCase())}">${esc(ch === 'rgb' ? t('curve.white') : ch.toUpperCase())}</button>`).join('')}</div>
     <div class="curve-wrap"><canvas class="curve-cv" id="curve-cv"></canvas></div>
@@ -6440,6 +6532,16 @@ function buildCurveGroup(host = els.panelScroll) {
     saveSoon();
     commitHistory(state.current, 'hist.curve', before);
     drawCurve();
+  });
+  g.el.querySelector('#curve-undo').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!state.current) return;
+    if (undoEdit(state.current)) { drawCurve(); refreshCurveHistogram(true); }
+  });
+  g.el.querySelector('#curve-redo').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!state.current) return;
+    if (redoEdit(state.current)) { drawCurve(); refreshCurveHistogram(true); }
   });
   g.el.querySelector('#curve-reset').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -6665,13 +6767,15 @@ function paintMixGradients() {
 
 function wbSampleCanvas() {
   if (!currentImage) return null;
-  const key = `${state.current}:${currentImage.width}x${currentImage.height}`;
+  const ed = ensureEdit(state.current);
+  const base = editOrientedSource(ed);
+  const key = `${state.current}:${orientationOf(ed)}:${base.width}x${base.height}`;
   if (wbSampleCache.key === key && wbSampleCache.canvas) return wbSampleCache.canvas;
-  const k = Math.min(1, 1024 / Math.max(1, currentImage.width, currentImage.height));
+  const k = Math.min(1, 1024 / Math.max(1, base.width, base.height));
   const cv = document.createElement('canvas');
-  cv.width = Math.max(1, Math.round(currentImage.width * k));
-  cv.height = Math.max(1, Math.round(currentImage.height * k));
-  cv.getContext('2d', { willReadFrequently: true }).drawImage(currentImage, 0, 0, cv.width, cv.height);
+  cv.width = Math.max(1, Math.round(base.width * k));
+  cv.height = Math.max(1, Math.round(base.height * k));
+  cv.getContext('2d', { willReadFrequently: true }).drawImage(base, 0, 0, cv.width, cv.height);
   wbSampleCache = { key, canvas: cv };
   return cv;
 }
@@ -6828,6 +6932,53 @@ function endHoldOriginal() {
   if (els.holdBadge) els.holdBadge.hidden = true;
   els.stage.classList.remove('holding-orig');
   if (state.view === 'edit' && !state.compare && !state.cropMode) setBypass(false);
+}
+
+function syncOpticsStatus(edit = state.current ? ensureEdit(state.current) : newEdit()) {
+  const box = $('#opt-lens-status');
+  if (!box) return;
+  const p = state.current ? photoById(state.current) : null;
+  box.textContent = lensStatusText(edit, p);
+  box.classList.toggle('on', !!edit.lensCorr);
+}
+
+function buildOpticsGroup(hosts) {
+  const g = makePanelGroup('optics', t('panel.groups.optics'));
+  g.body.innerHTML = `<label class="opt-row" for="opt-remove-ca">
+      <span class="opt-tx"><b>${esc(t('optics.removeCa'))}</b><small>${esc(t('optics.removeCaHint'))}</small></span>
+      <input type="checkbox" id="opt-remove-ca">
+    </label>
+    <label class="opt-row" for="opt-lens-corr">
+      <span class="opt-tx"><b>${esc(t('optics.lensCorr'))}</b><small>${esc(t('optics.lensCorrHint'))}</small></span>
+      <input type="checkbox" id="opt-lens-corr">
+    </label>
+    <p class="fx-note opt-status" id="opt-lens-status"></p>
+    <p class="fx-note">${esc(t('optics.note'))}</p>`;
+  els.panelScroll.append(g.el);
+  hosts.optics = g.body;
+  optRemoveCa = g.body.querySelector('#opt-remove-ca');
+  optLensCorr = g.body.querySelector('#opt-lens-corr');
+  optRemoveCa.addEventListener('change', () => {
+    if (!state.current) return;
+    const id = state.current;
+    const before = cloneEdit(ensureEdit(id));
+    ensureEdit(id).ca = optRemoveCa.checked ? 100 : 0;
+    commitHistory(id, 'hist.optics', before);
+    scheduleRender();
+    saveSoon();
+    syncOpticsStatus();
+  });
+  optLensCorr.addEventListener('change', () => {
+    if (!state.current) return;
+    const id = state.current;
+    const before = cloneEdit(ensureEdit(id));
+    ensureEdit(id).lensCorr = optLensCorr.checked;
+    commitHistory(id, 'hist.optics', before);
+    scheduleRender();
+    saveSoon();
+    syncOpticsStatus();
+  });
+  syncOpticsStatus();
 }
 
 function buildPanel() {
@@ -7000,6 +7151,7 @@ function buildPanel() {
 
   const sectionOf = new Map();
   for (const spec of SLIDERS) {
+    if (spec.group === 'geometry' && !hosts.optics) buildOpticsGroup(hosts);
     const host = panelFor(spec.group);
     if (spec.section && sectionOf.get(spec.group) !== spec.section) {
       sectionOf.set(spec.group, spec.section);
@@ -7059,12 +7211,6 @@ function buildPanel() {
     zoomBtn.addEventListener('click', () => setZoom100(!state.zoom100));
     hosts.detail.prepend(zoomBtn);
   }
-  if (hosts.optics) {
-    const note = document.createElement('p');
-    note.className = 'fx-note';
-    note.textContent = t('optics.note');
-    hosts.optics.append(note);
-  }
   if (hosts.creative) {
     const note = document.createElement('p');
     note.className = 'fx-note';
@@ -7084,6 +7230,13 @@ function syncPanel() {
   if (bwInput) bwInput.checked = !!edit.bw;
   els.flipH?.classList.toggle('on', !!edit.flipH);
   els.flipV?.classList.toggle('on', !!edit.flipV);
+  const ori = orientationOf(edit);
+  if (els.rotCcw) { els.rotCcw.classList.toggle('on', ori === 3); els.rotCcw.setAttribute('aria-pressed', String(ori === 3)); }
+  if (els.rotCw) { els.rotCw.classList.toggle('on', ori === 1); els.rotCw.setAttribute('aria-pressed', String(ori === 1)); }
+  if (els.rot180) { els.rot180.classList.toggle('on', ori === 2); els.rot180.setAttribute('aria-pressed', String(ori === 2)); }
+  if (optRemoveCa) optRemoveCa.checked = edit.ca > 0;
+  if (optLensCorr) optLensCorr.checked = !!edit.lensCorr;
+  syncOpticsStatus(edit);
   if (els.geomLock) els.geomLock.checked = state.geomLock;
   syncWB();
   syncMix();
@@ -7094,11 +7247,13 @@ function syncPanel() {
 function updateMeta(p) {
   els.photoTitle.textContent = p.title;
   els.photoMeta.textContent = cardMeta(p);
+  const ed = state.current === p.id && currentImage ? ensureEdit(p.id) : null;
+  const od = ed && orientationOf(ed) % 2 ? { w: p.height, h: p.width } : { w: p.width, h: p.height };
   els.stageInfo.textContent = p.failed
     ? t('pfail.cardHint')
     : p.local
-      ? `${p.width}×${p.height} · ${p.mpx} MP${p.raw ? ' · RAW' : ''}`
-      : t('stage.sample', { w: p.width, h: p.height, m: p.mpx });
+      ? `${od.w}×${od.h} · ${p.mpx} MP${p.raw ? ' · RAW' : ''}`
+      : t('stage.sample', { w: od.w, h: od.h, m: p.mpx });
 }
 
 function buildFilmstrip() {
@@ -7193,6 +7348,7 @@ async function enterEdit(id) {
   if (state.current !== id) return;
   currentImage = img;
   rendererImage = null;
+  orientedCache = { key: '', src: null };
   croppedCache = { key: '', src: null };
   try {
     draw();
@@ -7357,7 +7513,7 @@ async function exportPhoto() {
   try {
     const img = await loadImage(p.originalUrl && !p.raw ? p.originalUrl : p.large);
     const edit = ensureEdit(p.id);
-    const base = cropSource(img, normCrop(edit.crop));
+    const base = cropSource(orientedSource(img, orientationOf(edit)), normCrop(edit.crop));
     let w = base.width;
     let h = base.height;
     const maxDim = Math.max(w, h);
@@ -7366,7 +7522,7 @@ async function exportPhoto() {
       w = Math.max(1, Math.round(w * s));
       h = Math.max(1, Math.round(h * s));
     }
-    const canvas = renderToCompat(base, toGL(edit), w, h);
+    const canvas = renderToCompat(base, toGL(edit, p), w, h);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
     canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
     if (!blob) throw new Error('Encoding failed');
@@ -7689,7 +7845,7 @@ const VIDEO_FRAMES = { '16:9': [1920, 1080], '9:16': [1080, 1920], '4:5': [1080,
 async function encodeBeforeAfterVideo(p, { seconds, aspect = 'orig', wipe = 'h', format = 'mp4', watermark = null, presetName = '' }, onProgress, isCancelled) {
   const img = await loadImage(p.originalUrl && !p.raw ? p.originalUrl : p.large);
   const edit = ensureEdit(p.id);
-  const base = cropSource(img, normCrop(edit.crop));
+  const base = cropSource(orientedSource(img, orientationOf(edit)), normCrop(edit.crop));
   const fps = 30;
   const fixed = VIDEO_FRAMES[aspect];
   let vw;
@@ -7715,7 +7871,7 @@ async function encodeBeforeAfterVideo(p, { seconds, aspect = 'orig', wipe = 'h',
   const codec = await pickVideoCodec(format, vw, vh, bitrate, fps);
   if (!codec) throw Object.assign(new Error(t(format === 'mp4' ? 'video.noMp4' : 'video.noCodec')), { code: 'NOCODEC' });
 
-  const gl = toGL(edit);
+  const gl = toGL(edit, p);
   const after = renderToCompat(framed, gl, vw, vh);
   const before = renderToCompat(framed, gl, vw, vh, true);
   const comp = document.createElement('canvas');
@@ -7815,7 +7971,7 @@ async function openVideoExport() {
   const mp4Codec = hasWebCodecs ? await pickVideoCodec('mp4', 1920, 1080, 8_000_000, 30) : null;
   const webmCodec = hasWebCodecs ? await pickVideoCodec('webm', 1280, 720, 4_000_000, 30) : null;
   const anyCodec = !!(mp4Codec || webmCodec);
-  const portrait = currentImage ? currentImage.height > currentImage.width : false;
+  const portrait = currentImage && state.current ? (() => { const d = orientedDims(currentImage, ensureEdit(state.current)); return d.h > d.w; })() : false;
   const lastPreset = state.lastPreset ? presetById(state.lastPreset) : null;
   const presetVal = lastPreset ? lastPreset.name.replace(/&/g, '&amp;').replace(/"/g, '&quot;') : '';
   openModal(`<h3>${t('video.title')}</h3>
@@ -8322,6 +8478,7 @@ function setupImportInputs() {
 
 function refreshLanguage() {
   applyI18n(document);
+  syncSettingsButtons();
   buildPanel();
   renderStages();
   if (state.current) {
@@ -8843,8 +9000,38 @@ function bindEvents() {
     const ed = ensureEdit(state.current);
     els.flipH?.classList.toggle('on', ed.flipH);
     els.flipV?.classList.toggle('on', ed.flipV);
+    const ori = orientationOf(ed);
+    if (els.rotCcw) { els.rotCcw.classList.toggle('on', ori === 3); els.rotCcw.setAttribute('aria-pressed', String(ori === 3)); }
+    if (els.rotCw) { els.rotCw.classList.toggle('on', ori === 1); els.rotCw.setAttribute('aria-pressed', String(ori === 1)); }
+    if (els.rot180) { els.rot180.classList.toggle('on', ori === 2); els.rot180.setAttribute('aria-pressed', String(ori === 2)); }
     els.geomLock.checked = state.geomLock;
   };
+  const rotateCropRect = (c, step) => {
+    const q = ((step % 4) + 4) % 4;
+    if (q === 1) return { x: 1 - (c.y + c.h), y: c.x, w: c.h, h: c.w };
+    if (q === 2) return { x: 1 - (c.x + c.w), y: 1 - (c.y + c.h), w: c.w, h: c.h };
+    if (q === 3) return { x: c.y, y: 1 - (c.x + c.w), w: c.h, h: c.w };
+    return c;
+  };
+  const rotateQuarter = (step) => {
+    if (!state.current) return;
+    const id = state.current;
+    const ed = ensureEdit(id);
+    const before = cloneEdit(ed);
+    ed.orientation = (orientationOf(ed) + step + 4) % 4;
+    if (!isFullCrop(ed.crop)) ed.crop = normCrop(rotateCropRect(normCrop(ed.crop), step));
+    commitHistory(id, 'hist.geom', before);
+    rendererImage = null;
+    croppedCache = { key: '', src: null };
+    syncFlipButtons();
+    syncPanel();
+    updateMeta(photoById(id));
+    scheduleRender();
+    saveSoon();
+  };
+  els.rotCw?.addEventListener('click', () => rotateQuarter(1));
+  els.rotCcw?.addEventListener('click', () => rotateQuarter(3));
+  els.rot180?.addEventListener('click', () => rotateQuarter(2));
   els.flipH?.addEventListener('click', () => {
     if (!state.current) return;
     const id = state.current;
@@ -9229,8 +9416,9 @@ function applyTheme(name, { persist = true } = {}) {
     clearTimeout(applyTheme._fade);
     applyTheme._fade = setTimeout(() => document.documentElement.classList.remove('theme-fade'), 420);
   }
-  syncMetaColor();
   if (persist) { try { localStorage.setItem(THEME_KEY, JSON.stringify(theme)); } catch { /* private mode */ } }
+  syncMetaColor();
+  syncSettingsButtons();
   if (persist) cloud?.scheduleSync();
   for (const c of document.querySelectorAll('[data-theme-choice]')) {
     c.classList.toggle('on', c.dataset.themeChoice === theme);
@@ -9241,11 +9429,29 @@ function applyTheme(name, { persist = true } = {}) {
 function applyMode(pref, { persist = true } = {}) {
   const p = MODES.includes(pref) ? pref : 'system';
   document.documentElement.dataset.mode = resolvedMode(p);
-  syncMetaColor();
   if (persist) { try { localStorage.setItem(MODE_KEY, JSON.stringify(p)); } catch { /* private mode */ } }
+  syncMetaColor();
+  syncSettingsButtons();
   for (const c of document.querySelectorAll('[data-mode-choice]')) {
     c.classList.toggle('on', c.dataset.modeChoice === p);
     c.setAttribute('aria-pressed', String(c.dataset.modeChoice === p));
+  }
+}
+
+function syncSettingsButtons() {
+  const theme = currentTheme();
+  const pref = modePref();
+  const mode = resolvedMode();
+  const themeKey = `theme.${theme}`;
+  const modeKey = pref === 'light' ? 'settings.modeLight' : pref === 'dark' ? 'settings.modeDark' : 'settings.modeSystem';
+  const label = `${t('settings.title')} · ${t(themeKey)} · ${t(modeKey)}`;
+  for (const b of [els.btnSettings, els.mSettings]) {
+    if (!b) continue;
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.dataset.theme = theme;
+    b.dataset.mode = mode;
+    b.dataset.modePref = pref;
   }
 }
 
@@ -9392,6 +9598,7 @@ function renderHome() {
 
   const emptyBlock = !hasContent ? `<div class="home-empty">
       <div class="home-empty-copy">
+        <p class="home-kicker">${esc(t('home.emptyKicker'))}</p>
         <h2>${esc(t('home.emptyTitle'))}</h2>
         <p>${esc(t('home.emptyLead'))}</p>
         <div class="home-empty-actions">
@@ -9555,6 +9762,13 @@ const PV_SAMPLES = [
   { id: 'wedding', file: 'assets/samples/wedding.jpg', label: 'pv.scene.wedding' },
   { id: 'indoor', file: 'assets/samples/indoor.jpg', label: 'pv.scene.indoor' },
 ];
+const PV_BUILTIN_CATS = [
+  { id: 'bcat:landscape', label: 'pv.cat.landscape', ids: ['golden', 'cobalt', 'film', 'faded'] },
+  { id: 'bcat:street', label: 'pv.cat.street', ids: ['punchy', 'cinema', 'mono'] },
+  { id: 'bcat:portrait', label: 'pv.cat.portrait', ids: ['golden', 'faded', 'film', 'punchy'] },
+  { id: 'bcat:vintage', label: 'pv.cat.vintage', ids: ['faded', 'film', 'golden'] },
+  { id: 'bcat:bw', label: 'pv.cat.bw', ids: ['mono'] },
+];
 const pvState = { cat: 'all', scene: 'auto' };
 let pvToken = 0;
 let pvTarget = null;
@@ -9576,6 +9790,7 @@ function pvChips() {
     ['xmp', t('pp.imported')],
     ['user', t('pp.user')],
   ];
+  for (const c of PV_BUILTIN_CATS) chips.push([c.id, t(c.label)]);
   for (const c of presetLib.categories) chips.push([`c:${c.id}`, c.name]);
   return chips;
 }
@@ -9586,7 +9801,11 @@ function pvFiltered() {
   else if (pvState.cat === 'builtin') list = list.filter((p) => p.source === 'builtin');
   else if (pvState.cat === 'xmp') list = list.filter((p) => p.source === 'xmp');
   else if (pvState.cat === 'user') list = list.filter((p) => p.source === 'user');
-  else if (pvState.cat.startsWith('c:')) {
+  else if (pvState.cat.startsWith('bcat:')) {
+    const cat = PV_BUILTIN_CATS.find((c) => c.id === pvState.cat);
+    const ids = new Set(cat ? cat.ids : []);
+    list = list.filter((p) => p.source === 'builtin' && ids.has(p.id));
+  } else if (pvState.cat.startsWith('c:')) {
     const ids = categoryDescendants(pvState.cat.slice(2));
     list = list.filter((p) => p.category && ids.has(p.category));
   }
@@ -9693,6 +9912,21 @@ function pvmStep(dir) {
   renderPresetPreview();
 }
 
+let pvmGestureAt = 0;
+function pvmGesture(dir) {
+  const now = Date.now();
+  if (now - pvmGestureAt < 280) return;
+  pvmGestureAt = now;
+  pvmStep(dir);
+}
+
+function pvRevealChip(box, active) {
+  if (!box || !active) return;
+  const left = active.offsetLeft - (box.clientWidth - active.offsetWidth) / 2;
+  if (typeof box.scrollTo === 'function') box.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
+  else box.scrollLeft = Math.max(0, left);
+}
+
 async function renderPresetPreview() {
   const modal = $('#pv-modal');
   if (!modal || modal.hidden) return;
@@ -9704,13 +9938,19 @@ async function renderPresetPreview() {
   const sample = pvSample(pvSceneFor(null));
   const token = ++pvmToken;
 
+  const cat = PV_BUILTIN_CATS.find((c) => preset.source === 'builtin' && c.ids.includes(preset.id));
   $('#pvm-name').textContent = preset.name;
-  $('#pvm-source').textContent = `${t(PP_SRC_LABEL[preset.source] || 'pp.builtin')} · ${t('pv.sampleOnly')}`;
+  $('#pvm-source').textContent = `${t(PP_SRC_LABEL[preset.source] || 'pp.builtin')}${cat ? ` · ${t(cat.label)}` : ''} · ${t('pv.sampleOnly')}`;
   $('#pvm-count').textContent = t('pv.position', { n: idx + 1, total: list.length });
-  $('#pvm-scenes').innerHTML = PV_SAMPLES.map((s) => `<button type="button" class="pvm-scene${pvSceneFor(null) === s.id ? ' on' : ''}" data-pvm-scene="${s.id}" title="${esc(t(s.label))}">
+  const scenesBox = $('#pvm-scenes');
+  const catsBox = $('#pvm-cats');
+  const sceneNow = pvSceneFor(null);
+  scenesBox.innerHTML = PV_SAMPLES.map((s) => `<button type="button" class="pvm-scene${sceneNow === s.id ? ' on' : ''}" data-pvm-scene="${s.id}" title="${esc(t(s.label))}" aria-pressed="${sceneNow === s.id}">
       <img src="${esc(s.file)}" alt="" loading="lazy"><span>${esc(t(s.label))}</span>
     </button>`).join('');
-  $('#pvm-cats').innerHTML = pvChips().map(([id, label]) => `<button type="button" class="pvm-cat${pvState.cat === id ? ' on' : ''}" data-pvm-cat="${esc(id)}">${esc(label)}</button>`).join('');
+  catsBox.innerHTML = pvChips().map(([id, label]) => `<button type="button" class="pvm-cat${pvState.cat === id ? ' on' : ''}" data-pvm-cat="${esc(id)}" aria-pressed="${pvState.cat === id}">${esc(label)}</button>`).join('');
+  pvRevealChip(catsBox, catsBox.querySelector('.pvm-cat.on'));
+  pvRevealChip(scenesBox, scenesBox.querySelector('.pvm-scene.on'));
   const applyBtn = $('#pvm-apply');
   const target = state.current || state.selected || photos[0]?.id;
   applyBtn.disabled = !target;
@@ -9740,8 +9980,8 @@ async function renderPresetPreview() {
   }
   for (const cv of [cvB, cvA]) {
     cv.style.aspectRatio = `${W} / ${H}`;
-    cv.style.width = '100%';
-    cv.style.height = 'auto';
+    cv.style.width = '';
+    cv.style.height = '';
   }
 }
 
@@ -10258,7 +10498,33 @@ function bindShell() {
     if (!target) { toast(t('pv.needPhoto')); return; }
     applyPresetTo(target, pvmPid);
   });
-  $('#pv-modal')?.addEventListener('click', (e) => {
+  const pvModal = $('#pv-modal');
+  pvModal?.addEventListener('wheel', (e) => {
+    const ax = Math.abs(e.deltaX);
+    const ay = Math.abs(e.deltaY);
+    const horiz = (ax > 12 && ax >= ay) || (e.shiftKey && ay > 12);
+    if (!horiz) return;
+    e.preventDefault();
+    const d = (ax > 12 && ax >= ay) ? e.deltaX : e.deltaY;
+    pvmGesture(d > 0 ? 1 : -1);
+  }, { passive: false });
+  const pvmStage = $('#pvm-stage');
+  let pvmSwipe = null;
+  pvmStage?.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    pvmSwipe = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  });
+  const endPvmSwipe = (e, cancel) => {
+    if (!pvmSwipe || e.pointerId !== pvmSwipe.id) return;
+    const dx = e.clientX - pvmSwipe.x;
+    const dy = e.clientY - pvmSwipe.y;
+    pvmSwipe = null;
+    if (cancel) return;
+    if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.25) pvmGesture(dx < 0 ? 1 : -1);
+  };
+  pvmStage?.addEventListener('pointerup', (e) => endPvmSwipe(e, false));
+  pvmStage?.addEventListener('pointercancel', (e) => endPvmSwipe(e, true));
+  pvModal?.addEventListener('click', (e) => {
     if (e.target.id === 'pv-modal') closePresetPreview();
     const scene = e.target.closest('[data-pvm-scene]');
     if (scene) {

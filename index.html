@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#F4F0E8">
 <title>JOY STUDIO — Your photographs. Your workflow.</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2330271F'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%238A674B' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=56">
-<link rel="stylesheet" href="css/redesign.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=58">
+<link rel="stylesheet" href="css/redesign.css?v=58">
 <script>
 /* Appearance, display mode and canvas background before first paint. Mirrors js/app.js. */
 (function () {
@@ -74,9 +74,9 @@
       </a>
     </nav>
     <div class="side-foot">
-      <button class="side-action" id="btn-settings" type="button" title="Settings">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>
-        <span data-i18n="settings.title">Settings</span>
+      <button class="side-action settings-btn" id="btn-settings" type="button" title="Settings" aria-label="Settings">
+        <svg class="set-gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>
+        <span class="sr-only" data-i18n="settings.title">Settings</span>
       </button>
       <button class="side-action collapse" id="btn-side" type="button" title="Collapse sidebar" aria-label="Collapse sidebar">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
@@ -118,10 +118,16 @@
               <button class="tbtn dens" data-density="comfortable" title="Medium thumbnails" data-i18n-title="lib.densityM">M</button>
               <button class="tbtn dens" data-density="large" title="Large thumbnails" data-i18n-title="lib.densityL">L</button>
             </div>
+            <button class="tbtn bar-add" id="lib-import-photos" type="button" data-i18n-title="lib.addPhotosTitle" aria-label="Add photos">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span data-i18n="lib.addPhotos">Add Photos</span>
+            </button>
+            <button class="tbtn bar-add" id="lib-new" type="button" data-i18n-title="lib.newFolderTitle" aria-label="New folder">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h5l2 2.2h8A1.5 1.5 0 0 1 21 9.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/><path d="M12 11v5M9.5 13.5h5"/></svg>
+              <span data-i18n="lib.newFolder">New Folder</span>
+            </button>
             <button class="tbtn bar-more-btn" id="lib-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="lib.moreActions">More</button>
             <div class="bar-menu" id="lib-menu" role="menu" hidden>
-              <button class="tbtn" id="lib-new" role="menuitem" data-i18n="lib.new">New folder</button>
-              <button class="tbtn" id="lib-import-photos" role="menuitem" data-i18n="lib.importPhotos">Import photos</button>
               <button class="tbtn primary" id="lib-import" role="menuitem" data-i18n="lib.import">Import folder</button>
               <div class="bar-menu-sep"></div>
               <div class="lib-raw-modes" role="radiogroup" aria-label="RAW and JPEG display">
@@ -172,13 +178,18 @@
           <button class="tbtn" id="btn-pick-current"><span data-i18n="bar.pick">Pick</span> <kbd>P</kbd></button>
           <button class="tbtn primary" id="btn-develop" data-i18n="bar.develop">Develop</button>
           <button class="tbtn primary finalize" id="btn-finalize" data-i18n="fin.btn">Finalize Culling</button>
+          <button class="tbtn add-btn bar-add" id="btn-add-files" type="button" data-i18n-title="bar.addFilesTitle" aria-label="Add photos">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="bar.addFiles">Add Photos</span>
+          </button>
+          <button class="tbtn add-btn bar-add" id="btn-add-folder" type="button" data-i18n-title="bar.addFolderTitle" aria-label="New folder">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h5l2 2.2h8A1.5 1.5 0 0 1 21 9.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/><path d="M12 11v5M9.5 13.5h5"/></svg>
+            <span data-i18n="bar.addFolder">New Folder</span>
+          </button>
           <button class="tbtn bar-more-btn" id="btn-cull-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="bar.more">More</button>
           <div class="bar-menu cull-menu" id="cull-menu" role="menu" hidden>
             <button class="tbtn danger" id="btn-reject-batch" role="menuitem" data-i18n-title="bar.rejectBatchTitle"><span data-i18n="bar.rejectBatch">Rejected</span> <span id="reject-count">(0)</span></button>
             <button class="tbtn" id="btn-cine" role="menuitem"><span data-i18n="bar.fullscreen">Full screen</span> <kbd>Space</kbd></button>
-            <div class="bar-menu-sep"></div>
-            <button class="tbtn add-btn" id="btn-add-files" role="menuitem" data-i18n="bar.addFiles" data-i18n-title="bar.addFilesTitle">Files</button>
-            <button class="tbtn add-btn" id="btn-add-folder" role="menuitem" data-i18n="bar.addFolder" data-i18n-title="bar.addFolderTitle">Folder</button>
             <div class="bar-menu-sep"></div>
             <label class="tool"><span data-i18n="bar.sort">Sort</span>
               <select id="f-sort">
@@ -366,6 +377,11 @@
                 <button class="tbtn primary" id="crop-done" data-i18n="crop.done">Done</button>
               </div>
               <div class="crop-flips">
+                <div class="crop-rot" role="group" aria-label="Rotate image">
+                  <button class="tbtn" id="rot-ccw" type="button" title="Rotate 90° counterclockwise" data-i18n-title="crop.rotCcwTitle" aria-label="Rotate 90° counterclockwise" data-i18n="crop.rotCcw">↺ 90°</button>
+                  <button class="tbtn" id="rot-cw" type="button" title="Rotate 90° clockwise" data-i18n-title="crop.rotCwTitle" aria-label="Rotate 90° clockwise" data-i18n="crop.rotCw">↻ 90°</button>
+                  <button class="tbtn" id="rot-180" type="button" title="Rotate 180°" data-i18n-title="crop.rot180Title" aria-label="Rotate 180°" data-i18n="crop.rot180">180°</button>
+                </div>
                 <button class="tbtn" id="flip-h" type="button" data-i18n="crop.flipH">Flip H</button>
                 <button class="tbtn" id="flip-v" type="button" data-i18n="crop.flipV">Flip V</button>
                 <label class="switch crop-lock"><span data-i18n="crop.lock">Lock aspect</span><input type="checkbox" id="geom-lock" checked></label>
@@ -391,7 +407,7 @@
     <a href="#/cull" data-mtab="cull"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-1.6 3.5L16 11H5"/></svg><span data-i18n="tab.cull">Cull</span></a>
     <a href="#/edit" data-mtab="edit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-i18n="tab.develop">Edit</span></a>
     <a href="#/presets" data-mtab="presets"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z"/></svg><span data-i18n="nav.presets">Presets</span></a>
-    <button type="button" id="m-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg><span data-i18n="settings.title">Settings</span></button>
+            <button type="button" id="m-settings" class="settings-btn" title="Settings" aria-label="Settings"><svg class="set-gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg><span class="sr-only" data-i18n="settings.title">Settings</span></button>
   </nav>
 </div>
 
@@ -421,35 +437,51 @@
 <!-- PRESET PREVIEW ----------------------------------------------------- -->
 <div class="pvm" id="pv-modal" hidden>
   <div class="pvm-box" role="dialog" aria-modal="true" aria-labelledby="pvm-name">
-    <div class="pvm-head">
-      <div class="pvm-title">
-        <span class="pvm-kicker" data-i18n="pv.previewKicker">Preset preview</span>
-        <h3 id="pvm-name"></h3>
-        <p id="pvm-source"></p>
+    <div class="pvm-stage-col">
+      <div class="pvm-toolbar">
+        <div class="pvm-nav">
+          <button type="button" class="tbtn" id="pvm-prev" data-i18n-title="pv.prevTitle"><span aria-hidden="true">←</span> <span data-i18n="pv.prev">Previous preset</span></button>
+          <span class="pvm-count" id="pvm-count"></span>
+          <button type="button" class="tbtn" id="pvm-next" data-i18n-title="pv.nextTitle"><span data-i18n="pv.next">Next preset</span> <span aria-hidden="true">→</span></button>
+        </div>
+        <span class="sp"></span>
+        <button type="button" class="tbtn" id="pvm-close-2" data-i18n="pv.closeBtn">Close</button>
       </div>
-      <button type="button" class="pvm-close" id="pvm-close" aria-label="Close preview" data-i18n-aria="pv.close">×</button>
+      <div class="pvm-stage" id="pvm-stage">
+        <figure class="pvm-fig">
+          <canvas id="pvm-before"></canvas>
+          <figcaption data-i18n="pv.before">Before</figcaption>
+        </figure>
+        <figure class="pvm-fig">
+          <canvas id="pvm-after"></canvas>
+          <figcaption data-i18n="pv.after">After</figcaption>
+        </figure>
+      </div>
     </div>
-    <div class="pvm-stage">
-      <figure class="pvm-fig">
-        <canvas id="pvm-before"></canvas>
-        <figcaption data-i18n="pv.before">Before</figcaption>
-      </figure>
-      <figure class="pvm-fig">
-        <canvas id="pvm-after"></canvas>
-        <figcaption data-i18n="pv.after">After</figcaption>
-      </figure>
-    </div>
-    <div class="pvm-scenes" id="pvm-scenes" role="group" aria-label="Sample photograph"></div>
-    <div class="pvm-cats" id="pvm-cats" role="group" aria-label="Preset category"></div>
-    <div class="pvm-nav">
-      <button type="button" class="tbtn" id="pvm-prev" data-i18n="pv.prev">Previous preset</button>
-      <span class="pvm-count" id="pvm-count"></span>
-      <button type="button" class="tbtn" id="pvm-next" data-i18n="pv.next">Next preset</button>
-      <span class="sp"></span>
-      <button type="button" class="tbtn" id="pvm-close-2" data-i18n="pv.closeBtn">Close</button>
-      <button type="button" class="tbtn primary" id="pvm-apply" data-i18n="pv.apply">Apply to Current Photo</button>
-    </div>
-    <p class="pvm-note" data-i18n="pv.isolated">Previewing only. Browsing a preset never changes your photo, its history or its saved state.</p>
+    <aside class="pvm-side">
+      <div class="pvm-head">
+        <div class="pvm-title">
+          <span class="pvm-kicker" data-i18n="pv.previewKicker">Preset preview</span>
+          <h3 id="pvm-name"></h3>
+          <p id="pvm-source"></p>
+        </div>
+        <button type="button" class="pvm-close" id="pvm-close" aria-label="Close preview" data-i18n-aria="pv.close">×</button>
+      </div>
+      <div class="pvm-side-scroll">
+        <div class="pvm-block">
+          <span class="pvm-label" data-i18n="pv.categories">Categories</span>
+          <div class="pvm-cats" id="pvm-cats" role="group" aria-label="Preset category"></div>
+        </div>
+        <div class="pvm-block">
+          <span class="pvm-label" data-i18n="pv.samplePhoto">Sample photograph</span>
+          <div class="pvm-scenes" id="pvm-scenes" role="group" aria-label="Sample photograph"></div>
+        </div>
+      </div>
+      <div class="pvm-side-foot">
+        <button type="button" class="tbtn primary pvm-apply" id="pvm-apply" data-i18n="pv.apply">Apply to Current Photo</button>
+        <p class="pvm-note" data-i18n="pv.isolated">Previewing only. Browsing a preset never changes your photo, its history or its saved state.</p>
+      </div>
+    </aside>
   </div>
 </div>
 
@@ -543,6 +575,6 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <div class="ctxmenu" id="ctxmenu" hidden role="menu"></div>
 
-<script type="module" src="js/app.js?v=55"></script>
+<script type="module" src="js/app.js?v=58"></script>
 </body>
 </html>

@@ -320,6 +320,103 @@ function importError(kind) {
   return Object.assign(new Error(kind), { kind });
 }
 
+const EXIF_SCAN_BYTES = 512 * 1024;
+
+function exifAscii(dv, tiff, entryOff, le) {
+  const tags = [];
+  const count = dv.getUint16(entryOff, le);
+  if (count > 256) return tags;
+  for (let i = 0; i < count; i += 1) {
+    const e = entryOff + 2 + i * 12;
+    if (e + 12 > dv.byteLength) break;
+    const tag = dv.getUint16(e, le);
+    const type = dv.getUint16(e + 2, le);
+    const n = dv.getUint32(e + 4, le);
+    if (type !== 2 || !n || n > 256) continue;
+    const at = n <= 4 ? e + 8 : tiff + dv.getUint32(e + 8, le);
+    if (at < 0 || at + n > dv.byteLength) continue;
+    let out = '';
+    for (let k = 0; k < n; k += 1) {
+      const ch = dv.getUint8(at + k);
+      if (ch === 0) break;
+      out += String.fromCharCode(ch);
+    }
+    out = out.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 80);
+    if (out) tags.push([tag, out]);
+  }
+  return tags;
+}
+
+function parseTiffExif(dv, tiff) {
+  if (tiff + 8 > dv.byteLength) return {};
+  const order = dv.getUint16(tiff, false);
+  if (order !== 0x4949 && order !== 0x4d4d) return {};
+  const le = order === 0x4949;
+  if (dv.getUint16(tiff + 2, le) !== 42) return {};
+  const ifd0 = tiff + dv.getUint32(tiff + 4, le);
+  if (ifd0 + 2 > dv.byteLength) return {};
+  const tags0 = new Map(exifAscii(dv, tiff, ifd0, le));
+  let exifPtr = 0;
+  const count = dv.getUint16(ifd0, le);
+  for (let i = 0; i < Math.min(count, 256); i += 1) {
+    const e = ifd0 + 2 + i * 12;
+    if (e + 12 > dv.byteLength) break;
+    if (dv.getUint16(e, le) === 0x8769 && dv.getUint16(e + 2, le) === 4) {
+      exifPtr = tiff + dv.getUint32(e + 8, le);
+    }
+  }
+  const tagsE = exifPtr && exifPtr + 2 <= dv.byteLength ? new Map(exifAscii(dv, tiff, exifPtr, le)) : new Map();
+  const make = tags0.get(0x010f) || '';
+  const model = tags0.get(0x0110) || '';
+  let camera = '';
+  if (make && model) camera = model.toLowerCase().startsWith(make.toLowerCase()) ? model : `${make} ${model}`;
+  else camera = model || make;
+  const lens = tagsE.get(0xa434) || '';
+  const lensMake = tagsE.get(0xa433) || '';
+  const lensFull = lens && lensMake && !lens.toLowerCase().includes(lensMake.toLowerCase()) ? `${lensMake} ${lens}` : lens;
+  return { camera: camera.trim().slice(0, 120), lens: lensFull.trim().slice(0, 120) };
+}
+
+async function readExifMeta(file) {
+  try {
+    if (!file || !file.slice) return {};
+    const n = Math.min(file.size || 0, EXIF_SCAN_BYTES);
+    if (n < 16) return {};
+    const u8 = new Uint8Array(await file.slice(0, n).arrayBuffer());
+    const dv = new DataView(u8.buffer);
+    let tiff = -1;
+    if (u8[0] === 0xff && u8[1] === 0xd8) {
+      let off = 2;
+      while (off + 4 <= u8.length) {
+        if (u8[off] !== 0xff) { off += 1; continue; }
+        const marker = u8[off + 1];
+        if (marker === 0xda || marker === 0xd9) break;
+        const len = ((u8[off + 2] << 8) | u8[off + 3]) >>> 0;
+        if (len < 2) break;
+        if (marker === 0xe1 && off + 10 < u8.length && u8[off + 4] === 0x45 && u8[off + 5] === 0x78 && u8[off + 6] === 0x69 && u8[off + 7] === 0x66) {
+          tiff = off + 10;
+          break;
+        }
+        off += 2 + len;
+      }
+    } else if ((u8[0] === 0x49 && u8[1] === 0x49) || (u8[0] === 0x4d && u8[1] === 0x4d)) {
+      tiff = 0;
+    } else {
+      const sig = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00];
+      outer: for (let i = 0; i + 10 < u8.length && i < 262144; i += 1) {
+        for (let k = 0; k < sig.length; k += 1) if (u8[i + k] !== sig[k]) continue outer;
+        tiff = i + 6;
+        break;
+      }
+    }
+    if (tiff < 0) return {};
+    const meta = parseTiffExif(dv, tiff);
+    return { camera: meta.camera || '', lens: meta.lens || '' };
+  } catch {
+    return {};
+  }
+}
+
 function metaFor(file, id, opts, extra = {}) {
   const time = file.lastModified || Date.now();
   const path = opts.path || file.webkitRelativePath || file.name;
@@ -337,7 +434,8 @@ function metaFor(file, id, opts, extra = {}) {
     added: Date.now(),
     local: true,
     raw: extra.raw ?? RAW_EXT.has(extOf(file.name)),
-    camera: '',
+    camera: extra.camera || '',
+    lens: extra.lens || '',
     previewFrom: extra.previewFrom || '',
     size: file.size,
     project: !!opts.project,
@@ -371,11 +469,14 @@ export async function importFile(file, opts = {}) {
 
     seq += 1;
     const id = opts.id || `imp_${Date.now().toString(36)}_${seq.toString(36)}`;
+    const exif = await readExifMeta(file);
     const meta = metaFor(file, id, opts, {
       width: decoded.width,
       height: decoded.height,
       raw,
       previewFrom: raw ? 'embedded' : 'file',
+      camera: exif.camera || '',
+      lens: exif.lens || '',
     });
     return {
       meta,

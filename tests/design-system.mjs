@@ -120,7 +120,7 @@ await wait(700);
 // ---------------------------------------------------------- 2. home landing
 const home1 = await ev(`({ obHidden: document.getElementById('onboard').hidden, homeShown: !document.getElementById('view-home').hidden, ws: document.getElementById('ws-name')?.textContent || '', kicker: document.querySelector('#home-wrap .home-kicker')?.textContent || '', h1: document.querySelector('#home-wrap h1')?.textContent || '', empty: !!document.querySelector('#home-wrap .home-empty'), qa: document.querySelectorAll('#home-wrap .qa:not([disabled])').length, proj: document.querySelectorAll('#home-wrap .proj-card').length, stats: [...document.querySelectorAll('.home-stat b')].map((b) => b.textContent) })`);
 ok('D8 finishing setup lands on the Home dashboard', home1.obHidden && home1.homeShown && home1.empty, JSON.stringify(home1));
-ok('D9 home is a clean empty state without workspace-name clutter or fake projects', !home1.kicker && !home1.h1.includes('Atelier Test') && home1.proj === 0 && home1.stats.length === 0, JSON.stringify(home1));
+ok('D9 home is a clean empty state with the restored kicker and no workspace-name clutter or fake projects', /An empty, private workspace/i.test(home1.kicker) && !home1.h1.includes('Atelier Test') && home1.proj === 0 && home1.stats.length === 0, JSON.stringify(home1));
 ok('D10 setup completion is stored', /"done"\s*:\s*true/.test(await LS('joy.onboard.v1') || '') && (await LS('joy.wsname.v1')) === 'Atelier Test');
 await shot('home_empty');
 

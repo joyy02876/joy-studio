@@ -180,6 +180,10 @@ export function parsePresetXmp(text, fallbackName = 'Imported preset') {
   }
   if (String(joy.get('FlipH') || '').toLowerCase() === 'true') { adj.flipH = true; matched += 1; }
   if (String(joy.get('FlipV') || '').toLowerCase() === 'true') { adj.flipV = true; matched += 1; }
+  const orientation = num(joy.get('Orientation'), 0, 3);
+  if (orientation !== null) { adj.orientation = ((Math.round(orientation) % 4) + 4) % 4; matched += 1; }
+  const lensCorrRaw = String(joy.get('LensCorrections') || '').toLowerCase();
+  if (lensCorrRaw === 'true' || lensCorrRaw === 'false') { adj.lensCorr = lensCorrRaw === 'true'; matched += 1; }
 
   const grayscale = String(crs.get('ConvertToGrayscale') || joy.get('BW') || '').toLowerCase();
   const treatment = String(crs.get('Treatment') || '').toLowerCase();
@@ -321,7 +325,9 @@ ${pts.map(([x, y]) => `        <rdf:li>${Math.round(x * 255)}, ${Math.round(y * 
     ['PerspectiveHorizontal', 'perspH'], ['Distortion', 'distortion'],
   ].map(([name, key]) => `    joy:${name}="${one(e[key] ?? 0)}"`).join('\n');
   const joyFlip = `    joy:FlipH="${e.flipH ? 'true' : 'false'}"
-    joy:FlipV="${e.flipV ? 'true' : 'false'}"`;
+    joy:FlipV="${e.flipV ? 'true' : 'false'}"
+    joy:Orientation="${((Math.round(Number(e.orientation) || 0) % 4) + 4) % 4}"
+    joy:LensCorrections="${e.lensCorr ? 'true' : 'false'}"`;
   return `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="JOY STUDIO">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
