@@ -11,13 +11,17 @@ const missingFr = [...EN].filter((k) => !FR.has(k));
 const extraFr = [...FR].filter((k) => !EN.has(k));
 
 const app = fs.readFileSync(`${SRC}/js/app.js`, 'utf8') + fs.readFileSync(`${SRC}/js/library.js`, 'utf8') + fs.readFileSync(`${SRC}/js/account.js`, 'utf8');
+const smart = fs.readFileSync(`${SRC}/js/smartsort.js`, 'utf8');
 const html = fs.readFileSync(`${SRC}/index.html`, 'utf8');
 const used = new Set();
 for (const m of app.matchAll(/\bt\(\s*'([^']+)'/g)) used.add(m[1]);
 for (const m of app.matchAll(/\bt\(\s*`([^`$]+)`/g)) used.add(m[1]);
 for (const m of app.matchAll(/\bt\(\s*'([^']+)'\s*\+/g)) used.add(m[1]);
+for (const m of smart.matchAll(/\bT\(\s*'([^']+)'/g)) used.add(m[1]);
+for (const m of smart.matchAll(/\bT\(\s*`([^`$]+)`/g)) used.add(m[1]);
+for (const m of smart.matchAll(/\bT\(\s*'([^']+)'\s*\+/g)) used.add(m[1]);
 for (const m of html.matchAll(/data-i18n(?:-html|-title|-aria|-ph)?="([^"]+)"/g)) used.add(m[1]);
-const missing = [...used].filter((k) => !EN.has(k));
+const missing = [...used].filter((k) => !k.endsWith('.') && !EN.has(k));
 const unusedSample = [...EN].filter((k) => !used.has(k));
 console.log(JSON.stringify({ en: EN.size, fr: FR.size, missingFr: missingFr.slice(0, 10), extraFr: extraFr.slice(0, 10), used: used.size, missingUsed: missing.slice(0, 10), unusedCount: unusedSample.length }, null, 1));
 const pass = EN.size === FR.size && missingFr.length === 0 && extraFr.length === 0 && missing.length === 0;

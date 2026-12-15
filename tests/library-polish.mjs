@@ -141,7 +141,7 @@ ok('dates stay on across reload', await ev(`document.querySelector('#lib-dates')
 // large synthetic library (~800 extra) to check chunked/lazy rendering
 const seed = await ev(`(async () => {
   const blob = await (await fetch('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=')).blob();
-  const db = await new Promise((res, rej) => { const r = indexedDB.open('joy.library.v1', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const db = await new Promise((res, rej) => { const r = indexedDB.open('joy.library.v1'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   const tx = db.transaction('photos', 'readwrite');
   const st = tx.objectStore('photos');
   const now = Date.now();

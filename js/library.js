@@ -1,8 +1,9 @@
 const DB_NAME = 'joy.library.v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE = 'photos';
 const FOLDERS = 'folders';
 const THUMBS = 'thumbs';
+const SMART_STORES = ['smartSessions', 'smartImages', 'smartPreviews', 'smartFolders', 'smartTx', 'smartSources'];
 
 const RAW_EXT = new Set(['cr2', 'cr3', 'nef', 'arw', 'dng', 'raf', 'orf', 'rw2', 'pef', 'srw', '3fr', 'x3f', 'rwl', 'nrw']);
 const IMG_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif']);
@@ -47,6 +48,7 @@ function openDB() {
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(FOLDERS)) db.createObjectStore(FOLDERS, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(THUMBS)) db.createObjectStore(THUMBS, { keyPath: 'key' });
+      for (const name of SMART_STORES) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -152,6 +154,33 @@ export async function removeFolderLocal(id) {
       tx.onerror = () => reject(tx.error);
     });
   } catch { /* ignore */ }
+}
+
+/* ------------------------------------------- smart sort stores (v58) ---- */
+async function smartOp(store, mode, fn) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, mode);
+    const req = fn(tx.objectStore(store));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onerror = () => reject(tx.error || new Error('smart store error'));
+    tx.onabort = () => reject(tx.error || new Error('smart store aborted'));
+  });
+}
+export async function ssAll(store) {
+  try { return (await smartOp(store, 'readonly', (s) => s.getAll())) || []; } catch { return []; }
+}
+export async function ssGet(store, id) {
+  try { return (await smartOp(store, 'readonly', (s) => s.get(id))) || null; } catch { return null; }
+}
+export async function ssPut(store, rec) {
+  await smartOp(store, 'readwrite', (s) => s.put(rec));
+}
+export async function ssDel(store, id) {
+  try { await smartOp(store, 'readwrite', (s) => s.delete(id)); } catch { /* already gone */ }
+}
+export async function ssClear(store) {
+  try { await smartOp(store, 'readwrite', (s) => s.clear()); } catch { /* ignore */ }
 }
 
 /* ------------------------------------------------------- thumb cache ---- */
@@ -374,7 +403,14 @@ function parseTiffExif(dv, tiff) {
   const lens = tagsE.get(0xa434) || '';
   const lensMake = tagsE.get(0xa433) || '';
   const lensFull = lens && lensMake && !lens.toLowerCase().includes(lensMake.toLowerCase()) ? `${lensMake} ${lens}` : lens;
-  return { camera: camera.trim().slice(0, 120), lens: lensFull.trim().slice(0, 120) };
+  const dateRaw = tagsE.get(0x9003) || tags0.get(0x0132) || '';
+  let takenExif = 0;
+  const dm = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(dateRaw.trim());
+  if (dm) {
+    const ms = new Date(+dm[1], +dm[2] - 1, +dm[3], +dm[4], +dm[5], +dm[6]).getTime();
+    if (Number.isFinite(ms) && +dm[1] > 1970) takenExif = ms;
+  }
+  return { camera: camera.trim().slice(0, 120), lens: lensFull.trim().slice(0, 120), takenExif };
 }
 
 async function readExifMeta(file) {
@@ -411,7 +447,7 @@ async function readExifMeta(file) {
     }
     if (tiff < 0) return {};
     const meta = parseTiffExif(dv, tiff);
-    return { camera: meta.camera || '', lens: meta.lens || '' };
+    return { camera: meta.camera || '', lens: meta.lens || '', takenExif: meta.takenExif || 0 };
   } catch {
     return {};
   }
@@ -436,6 +472,7 @@ function metaFor(file, id, opts, extra = {}) {
     raw: extra.raw ?? RAW_EXT.has(extOf(file.name)),
     camera: extra.camera || '',
     lens: extra.lens || '',
+    takenExif: extra.takenExif || 0,
     previewFrom: extra.previewFrom || '',
     size: file.size,
     project: !!opts.project,
@@ -477,6 +514,7 @@ export async function importFile(file, opts = {}) {
       previewFrom: raw ? 'embedded' : 'file',
       camera: exif.camera || '',
       lens: exif.lens || '',
+      takenExif: exif.takenExif || 0,
     });
     return {
       meta,

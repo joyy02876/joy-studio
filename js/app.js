@@ -1,15 +1,16 @@
-import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=57';
-import { createSlider } from './sliders.js?v=57';
-import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=57';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=57';
+import { Renderer, Renderer2D, webgl2Available, shaderExcerpt } from './gl.js?v=59';
+import { createSlider } from './sliders.js?v=59';
+import { parsePresetXmp, buildPresetXmp, ratingXmp, HSL_CHANNELS } from './xmp.js?v=59';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=59';
 const tN = (key, n, vars = {}) => t(n === 1 ? `${key}One` : key, { n, ...vars });
 import {
   listLocal, getLocal, putLocal, importFile, failedImportRecord, isSupported, canUseFs, listFolders, putFolder, removeFolderLocal,
   getCachedThumb, putCachedThumb, clearPhotos, clearThumbs, listDirectory, walkProject, findSidecar,
   ensurePermission, permissionState, verifyCopy, storageEstimate, removeLocal,
-} from './library.js?v=57';
-import { createWheel } from './wheels.js?v=57';
-import { CloudAccount } from './account.js?v=57';
+} from './library.js?v=59';
+import { createWheel } from './wheels.js?v=59';
+import { CloudAccount } from './account.js?v=59';
+import { initSmartSort, openSmart, closeSmart, isSmartOpen, rerenderSmartSort } from './smartsort.js?v=59';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -2746,6 +2747,7 @@ function clearLibUrls() {
 async function showLibrary() {
   state.preview = null;
   state.view = 'library';
+  if (isSmartOpen()) closeSmart();
   if (cull.cine) setCine(false);
   if (libCollection === 'folders' && lib.stack.length) {
     libCollection = 'all';
@@ -7297,6 +7299,7 @@ async function enterEdit(id) {
   if (!p) return;
   state.preview = null;
   state.view = 'edit';
+  if (isSmartOpen()) closeSmart();
   if (cull.cine) setCine(false);
   state.current = id;
   state.selected = id;
@@ -7484,7 +7487,13 @@ function showCull() {
   renderStages();
   renderGrid();
   updateToolbar();
-  document.title = t('title.cull');
+  if (location.hash.startsWith('#/cull/smart')) {
+    document.title = t('ss.title');
+    openSmart();
+  } else {
+    if (isSmartOpen()) closeSmart();
+    document.title = t('title.cull');
+  }
 }
 
 function openPhoto(id) {
@@ -8478,6 +8487,7 @@ function setupImportInputs() {
 
 function refreshLanguage() {
   applyI18n(document);
+  if (isSmartOpen()) rerenderSmartSort();
   syncSettingsButtons();
   buildPanel();
   renderStages();
@@ -8513,6 +8523,59 @@ function refreshLanguage() {
 }
 
 /* ----------------------------------------------------------------- events */
+/* ----------------------------------------------------------- Smart Sort bridge */
+const smartBridge = {
+  async addApproved(recs) {
+    const out = { ids: [], stored: 0, failed: 0 };
+    for (const rec of recs) {
+      try {
+        await putLocal(rec);
+        out.stored++;
+      } catch (err) {
+        out.failed++;
+        out.error = String(err?.message || err).slice(0, 200);
+        continue;
+      }
+      try {
+        const p = hydrateLocal(rec);
+        const i = photos.findIndex((x) => x.id === p.id);
+        if (i >= 0) photos[i] = p;
+        else photos.push(p);
+        out.ids.push(p.id);
+      } catch (err) {
+        out.failed++;
+        out.error = String(err?.message || err).slice(0, 200);
+      }
+    }
+    if (out.ids.length) {
+      resort();
+      buildFilmstrip();
+      computeSharpness();
+      updateStatus();
+      if (state.view === 'library') renderLibrary();
+      if (state.view === 'cull') { renderGrid(); updateToolbar(); }
+    }
+    return out;
+  },
+  async registerFolder(handle, name) {
+    try {
+      const rec = await registerLibraryFolder(handle, name);
+      return rec ? { id: rec.id, name: rec.name } : null;
+    } catch (err) {
+      console.warn('Smart Sort folder registration failed', err);
+      return null;
+    }
+  },
+  toast(msg) { toast(msg, 3200); },
+  closeSmart() {
+    closeSmart();
+    if (location.hash.startsWith('#/cull/smart')) location.hash = '#/cull';
+    else showCull();
+  },
+  openCatalog() { location.hash = '#/library'; },
+  openEdit(id) { openPhoto(id); },
+};
+
 function bindEvents() {
   els.show.addEventListener('change', () => {
     cull.show = els.show.value;
@@ -9669,6 +9732,7 @@ function renderHome() {
 function showHome() {
   state.preview = null;
   state.view = 'home';
+  if (isSmartOpen()) closeSmart();
   if (cull.cine) setCine(false);
   els.viewer.hidden = true;
   els.viewCull.hidden = true;
@@ -9988,6 +10052,7 @@ async function renderPresetPreview() {
 function showPresetsView() {
   state.preview = null;
   state.view = 'presets';
+  if (isSmartOpen()) closeSmart();
   if (cull.cine) setCine(false);
   els.viewer.hidden = true;
   els.viewCull.hidden = true;
@@ -10015,6 +10080,7 @@ function openSettings(section) {
 function showSettings(section = settingsSection) {
   state.preview = null;
   state.view = 'settings';
+  if (isSmartOpen()) closeSmart();
   if (cull.cine) setCine(false);
   els.viewer.hidden = true;
   els.viewCull.hidden = true;
@@ -10595,6 +10661,9 @@ async function init() {
   buildFilmstrip();
   setupImportInputs();
   bindEvents();
+  initSmartSort({ bridge: smartBridge });
+  const smartBtn = $('#btn-smart-sort');
+  if (smartBtn) smartBtn.addEventListener('click', () => { location.hash = '#/cull/smart'; });
   updateStatus();
   if (cloud.captureRedirect()) { /* email-confirmation link adopted */ }
   cloud.restore().then((ok) => {
