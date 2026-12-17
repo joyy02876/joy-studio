@@ -1485,6 +1485,13 @@ main { flex: 1; min-height: 0; position: relative; }
   transition: width .12s linear;
 }
 .vprog span { font-size: 11px; color: var(--dim-2); white-space: nowrap; }
+.vprev-wrap { margin: 4px 0 6px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.vprev-stage { display: flex; align-items: center; justify-content: center; padding: 8px; border-radius: 8px; background: #0b0c0f; min-height: 120px; }
+.vprev-stage canvas { display: block; width: auto; height: auto; max-width: 100%; max-height: 220px; border-radius: 6px; background: #14151a; }
+.vprev-ctl { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+.vprev-ctl input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.vprev-wrap .mnote { margin: 8px 0 0; }
+.diag-out { margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--fg); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 280px; overflow: auto; }
 .savedest {
   margin-top: 11px;
   padding: 10px 11px;

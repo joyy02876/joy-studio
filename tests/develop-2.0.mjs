@@ -49,7 +49,7 @@ ok('A0 WebGL2 renderer present', gl, String(gl));
 
 // ------------------------------------------------------------ toolbar
 const bar = await ev(`(() => { const t = document.querySelector('.dev-toolbar'); const d = document.querySelector('#dev-dock'); return { tools: t ? t.querySelectorAll('.icon-tool').length : 0, dock: d ? [...d.querySelectorAll('.dock-btn')].map((b) => b.id) : [] }; })()`);
-ok('A1 toolbar has 7 view tools and dock has reset/video/export', bar.tools === 7 && bar.dock.join(',') === 'btn-reset,btn-export-video,btn-export', JSON.stringify(bar));
+ok('A1 toolbar has 7 view tools plus the AI coach and dock has reset/video/export', bar.tools === 8 && bar.dock.join(',') === 'btn-reset,btn-export-video,btn-export', JSON.stringify(bar));
 
 await click('#btn-grid-toggle'); await wait(300);
 const gridOn = await ev(`({ overlay: !document.querySelector('#grid-overlay').hidden, pressed: document.querySelector('#btn-grid-toggle').getAttribute('aria-pressed') })`);

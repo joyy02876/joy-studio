@@ -64,7 +64,7 @@ ok('individual photos appear on All Photos immediately', true);
 await ev(`document.getElementById('btn-settings').click()`);
 await poll(`document.querySelector('#set-themes .theme-card')`);
 const set = await ev(`({ hash: location.hash, secs: [...document.querySelectorAll('#set-nav [data-setsec]')].map(b=>b.dataset.setsec), cards: document.querySelectorAll('#set-themes .theme-card').length, view: !document.getElementById('view-settings').hidden, settingsEntries: document.querySelectorAll('.side-foot #btn-settings, #btn-theme').length })`);
-ok('one Settings entry opens a routed page with seven sections', set.view && set.cards === 3 && set.secs.length === 7 && set.settingsEntries === 1 && /#\/settings\/appearance/.test(set.hash), JSON.stringify(set));
+ok('one Settings entry opens a routed page with ten sections', set.view && set.cards === 3 && set.secs.length === 10 && set.settingsEntries === 1 && /#\/settings\/appearance/.test(set.hash), JSON.stringify(set));
 await shot('p1_settings_appearance');
 await ev(`document.querySelector('#set-nav [data-setsec="workspace"]').click()`);
 await poll(`document.getElementById('set-ws')`);

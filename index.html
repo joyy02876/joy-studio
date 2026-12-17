@@ -9,6 +9,8 @@
 <link rel="stylesheet" href="css/style.css?v=59">
 <link rel="stylesheet" href="css/redesign.css?v=59">
 <link rel="stylesheet" href="css/smartsort.css?v=59">
+<link rel="stylesheet" href="css/coach.css?v=59">
+<link rel="stylesheet" href="css/consistency.css?v=59">
 <script>
 /* Appearance, display mode and canvas background before first paint. Mirrors js/app.js. */
 (function () {
@@ -151,6 +153,7 @@
           <button class="tbtn" id="lib-sel-all" data-i18n="lib.selAll">Select all</button>
           <button class="tbtn" id="lib-sel-none" data-i18n="lib.selNone">Deselect</button>
           <button class="tbtn" id="lib-sel-invert" data-i18n="lib.selInvert">Invert</button>
+          <button class="tbtn" id="lib-sel-consistency" type="button" data-i18n="cs.check">Check consistency</button>
           <span class="sp"></span>
           <button class="tbtn" id="lib-sel-move" data-i18n="lib.moveTo">Move to…</button>
           <button class="tbtn" id="lib-sel-export" data-i18n="lib.export">Export</button>
@@ -214,6 +217,7 @@
             <button class="tbtn" id="btn-side2" role="menuitem"><span data-i18n="bar.side2">Side by side</span> <kbd>2</kbd></button>
             <button class="tbtn" id="btn-side4" role="menuitem"><span data-i18n="bar.side4">Side by side</span> <kbd>4</kbd></button>
             <button class="tbtn" id="btn-group" role="menuitem"><span data-i18n="bar.similar">Similar shots</span> <kbd>G</kbd></button>
+            <button class="tbtn" id="btn-cull-consistency" role="menuitem" data-i18n="cs.check">Check consistency</button>
             <span class="pin-box" id="pin-box" hidden>
               <span class="pin-text" id="pin-text"></span>
               <button class="tbtn" id="btn-pin-clear" role="menuitem" data-i18n="bar.clear">Clear</button>
@@ -269,10 +273,13 @@
           <aside class="set-nav" id="set-nav" aria-label="Settings sections">
             <button type="button" class="set-nav-item active" data-setsec="appearance" data-i18n="settings.appearance">Appearance</button>
             <button type="button" class="set-nav-item" data-setsec="workspace" data-i18n="settings.workspace">Workspace</button>
+            <button type="button" class="set-nav-item" data-setsec="colour" data-i18n="settings.colour">Colour</button>
+            <button type="button" class="set-nav-item" data-setsec="guidance" data-i18n="settings.guidance">Guidance</button>
             <button type="button" class="set-nav-item" data-setsec="import" data-i18n="settings.import">Import</button>
             <button type="button" class="set-nav-item" data-setsec="export" data-i18n="settings.export">Export</button>
             <button type="button" class="set-nav-item" data-setsec="shortcuts" data-i18n="settings.shortcuts">Keyboard Shortcuts</button>
             <button type="button" class="set-nav-item" data-setsec="storage" data-i18n="settings.storage">Storage</button>
+            <button type="button" class="set-nav-item" data-setsec="diagnostics" data-i18n="settings.diagnostics">Diagnostics</button>
             <button type="button" class="set-nav-item" data-setsec="account" data-i18n="settings.account">Account &amp; Security</button>
           </aside>
           <div class="set-pane" id="set-pane"></div>
@@ -323,6 +330,8 @@
                 <button class="icon-tool" id="btn-original" type="button" data-i18n-title="editor.holdTitle" aria-label="Original">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.7-6.5 10-6.5S22 12 22 12s-3.7 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
                 </button>
+                <span class="tool-sep" aria-hidden="true"></span>
+                <button class="icon-tool txt coach-tool" id="btn-coach" type="button" data-i18n-title="coach.btnTitle" aria-label="AI Photo Coach" aria-pressed="false"><span class="coach-spark" aria-hidden="true">✦</span><span data-i18n="coach.btn">Coach</span><span class="coach-count" id="coach-count" hidden></span></button>
                 <button class="icon-tool" id="btn-more" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n-title="editor.moreTitle" aria-label="More">⋯</button>
               </div>
               <div class="dev-menu" id="dev-menu" role="menu" hidden>
@@ -343,6 +352,7 @@
               <div class="panel-title" id="photo-title"></div>
               <div class="panel-meta" id="photo-meta"></div>
             </div>
+            <div class="guidance-strip" id="guidance-strip" hidden></div>
             <div class="panel-scroll" id="panel-scroll"></div>
             <div class="crop-tools" id="crop-tools">
               <div class="crop-tools-head">
@@ -398,6 +408,9 @@
           <h2 data-i18n="dev.emptyTitle">You haven't imported any photos yet.</h2>
           <p data-i18n="dev.emptyLead">Importing photos is the first step. Choose files from this device and they will be available in Library, Cull and Develop.</p>
           <button type="button" class="btn primary" data-dev-import data-i18n="home.importPhotos">Import photos</button>
+        </div>
+        <div class="strip-tools" id="strip-tools" hidden>
+          <button class="tbtn sm" id="btn-strip-consistency" type="button" data-i18n="cs.check">Check consistency</button>
         </div>
         <div class="filmstrip" id="filmstrip" aria-label="Photos"></div>
       </section>
@@ -517,8 +530,36 @@
       </div>
     </section>
 
+    <section class="ob-step" data-step="level" hidden>
+      <p class="ob-kicker" data-ob-stepnum></p>
+      <h2 data-i18n="ob.levelTitle">How would you like the studio to guide you?</h2>
+      <p class="ob-lead" data-i18n="ob.levelLead">Pick a starting point. Nothing is locked — you can change this any time in Settings.</p>
+      <div class="level-cards" id="ob-levels" role="group" aria-label="Experience level">
+        <button type="button" class="level-card" data-level-choice="learner" aria-pressed="false">
+          <span class="lc-ic" aria-hidden="true">◐</span>
+          <span class="lc-name" data-i18n="level.learner">Learner</span>
+          <span class="lc-desc" data-i18n="level.learnerDesc">Guided onboarding, explanations for every control and the AI Photo Coach beside you as you edit.</span>
+        </button>
+        <button type="button" class="level-card" data-level-choice="creator" aria-pressed="false">
+          <span class="lc-ic" aria-hidden="true">✦</span>
+          <span class="lc-name" data-i18n="level.creator">Creator</span>
+          <span class="lc-desc" data-i18n="level.creatorDesc">A shorter setup, the full Develop toolkit and the Coach when you ask for it.</span>
+        </button>
+        <button type="button" class="level-card" data-level-choice="professional" aria-pressed="false">
+          <span class="lc-ic" aria-hidden="true">◆</span>
+          <span class="lc-name" data-i18n="level.professional">Professional</span>
+          <span class="lc-desc" data-i18n="level.professionalDesc">No tour, no interruptions, every control visible from the start. AI only on demand.</span>
+        </button>
+      </div>
+      <p class="ob-local" data-i18n="ob.levelNote">Stored on this device only — like everything else in Joy Studio.</p>
+      <div class="ob-actions">
+        <button class="btn ghost" id="ob-level-back" data-i18n="ob.back">Back</button>
+        <button class="btn primary" id="ob-level-next" data-i18n="ob.next">Continue</button>
+      </div>
+    </section>
+
     <section class="ob-step" data-step="name" hidden>
-      <p class="ob-kicker" data-ob-stepnum="1">Step 1 of 3</p>
+      <p class="ob-kicker" data-ob-stepnum></p>
       <h2 data-i18n="ob.nameTitle">Name your workspace</h2>
       <p class="ob-lead" data-i18n="ob.nameLead">This appears on your home screen. You can change it later in Settings.</p>
       <label class="ob-field"><span data-i18n="settings.workspace">Workspace name</span>
@@ -531,7 +572,7 @@
     </section>
 
     <section class="ob-step" data-step="theme" hidden>
-      <p class="ob-kicker" data-ob-stepnum="2">Step 2 of 3</p>
+      <p class="ob-kicker" data-ob-stepnum></p>
       <h2 data-i18n="ob.themeTitle">Choose your appearance</h2>
       <p class="ob-lead" data-i18n="ob.themeLead">Three complete themes, applied everywhere. Switch any time.</p>
       <div class="theme-cards" id="ob-themes">
@@ -558,7 +599,7 @@
     </section>
 
     <section class="ob-step" data-step="flow" hidden>
-      <p class="ob-kicker" data-ob-stepnum="3">Step 3 of 3</p>
+      <p class="ob-kicker" data-ob-stepnum></p>
       <h2 data-i18n="ob.flowTitle">One quiet path, five rooms</h2>
       <div class="flow-list">
         <div class="flow-row"><span class="fr-ic" aria-hidden="true">▦</span><div><b data-i18n="tab.library">Library</b><small data-i18n="ob.flow.library">Organize and browse photographs.</small></div></div>
@@ -572,6 +613,21 @@
         <button class="btn primary" id="ob-flow-done" data-i18n="ob.enter">Enter the studio</button>
       </div>
     </section>
+  </div>
+</div>
+
+<div class="tour" id="tour" hidden>
+  <div class="tour-spot" id="tour-spot" aria-hidden="true"></div>
+  <div class="tour-card" id="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+    <p class="tour-kicker" id="tour-kicker"></p>
+    <h3 id="tour-title"></h3>
+    <p class="tour-body" id="tour-body"></p>
+    <div class="tour-actions">
+      <button type="button" class="btn ghost" id="tour-skip"></button>
+      <span class="tour-gap"></span>
+      <button type="button" class="btn ghost" id="tour-back"></button>
+      <button type="button" class="btn primary" id="tour-next"></button>
+    </div>
   </div>
 </div>
 

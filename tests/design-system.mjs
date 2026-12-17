@@ -97,13 +97,18 @@ ok('D3 onboarding shows three real theme previews, not swatches', previews.lengt
 await shot('ob_welcome');
 
 await click('#ob-start');
+const kick0 = await ev(`({ step: document.querySelector('#onboard .ob-step:not([hidden])')?.dataset.step || '', n: document.querySelector('.ob-step:not([hidden]) [data-ob-stepnum]')?.textContent || '', levels: [...document.querySelectorAll('#ob-levels [data-level-choice]')].map((b) => b.dataset.levelChoice) })`);
+ok('D4 setup step 1 asks the experience level', kick0.step === 'level' && /1 of 4/.test(kick0.n) && kick0.levels.join(',') === 'learner,creator,professional', JSON.stringify(kick0));
+await click('[data-level-choice="creator"]');
+await click('#ob-level-next');
+await wait(250);
 const kick1 = await ev(`({ step: document.querySelector('#onboard .ob-step:not([hidden])')?.dataset.step || '', n: document.querySelector('.ob-step:not([hidden]) [data-ob-stepnum]')?.textContent || '', opt: !!document.getElementById('ob-name-skip') })`);
-ok('D4 setup step 1 asks an optional workspace name', kick1.step === 'name' && /1 of 3/.test(kick1.n) && kick1.opt, JSON.stringify(kick1));
+ok('D4b setup step 2 asks an optional workspace name', kick1.step === 'name' && /2 of 4/.test(kick1.n) && kick1.opt, JSON.stringify(kick1));
 await ev(`(() => { const i = document.getElementById('ob-name'); i.value = 'Atelier Test'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
 await shot('ob_name');
 await click('#ob-name-next');
 const kick2 = await ev(`({ step: document.querySelector('#onboard .ob-step:not([hidden])')?.dataset.step || '', n: document.querySelector('.ob-step:not([hidden]) [data-ob-stepnum]')?.textContent || '' })`);
-ok('D5 setup step 2 offers the appearance picker', kick2.step === 'theme' && /2 of 3/.test(kick2.n), JSON.stringify(kick2));
+ok('D5 setup step 3 offers the appearance picker', kick2.step === 'theme' && /3 of 4/.test(kick2.n), JSON.stringify(kick2));
 await click('#ob-themes .theme-card[data-theme-choice="darkroom"]');
 await wait(400);
 const tDark = await ev(`({ theme: document.documentElement.dataset.theme, saved: localStorage.getItem('joy.theme.v1'), body: getComputedStyle(document.body).backgroundColor })`);
@@ -111,7 +116,7 @@ ok('D6 picking Darkroom repaints the app and persists immediately', tDark.theme 
 await shot('ob_theme');
 await click('#ob-theme-next');
 const kick3 = await ev(`({ step: document.querySelector('#onboard .ob-step:not([hidden])')?.dataset.step || '', n: document.querySelector('.ob-step:not([hidden]) [data-ob-stepnum]')?.textContent || '', rows: document.querySelectorAll('.ob-step:not([hidden]) .flow-row').length })`);
-ok('D7 setup step 3 introduces the five sections', kick3.step === 'flow' && /3 of 3/.test(kick3.n) && kick3.rows === 5, JSON.stringify(kick3));
+ok('D7 setup step 4 introduces the five sections', kick3.step === 'flow' && /4 of 4/.test(kick3.n) && kick3.rows === 5, JSON.stringify(kick3));
 await shot('ob_flow');
 await click('#ob-flow-done');
 await poll(`!document.getElementById('view-home').hidden`, 15000);
@@ -268,7 +273,7 @@ const settingsInfo = await ev(`({ cards: document.querySelectorAll('#set-themes 
 await click('#set-nav [data-setsec="workspace"]');
 await poll(`document.getElementById('set-ws')`, 10000);
 const wsInfo = await ev(`({ name: document.getElementById('set-ws')?.value, replay: !!document.getElementById('set-replay') })`);
-ok('D34 settings is a page with sections, theme previews and the workspace name field', settingsInfo.cards === 3 && settingsInfo.tp.join(',') === 'atelier,studio,darkroom' && settingsInfo.note && settingsInfo.secs === 7 && /#\/settings/.test(settingsInfo.hash) && wsInfo.name === 'Atelier Test' && wsInfo.replay, JSON.stringify({ settingsInfo, wsInfo }));
+ok('D34 settings is a page with sections, theme previews and the workspace name field', settingsInfo.cards === 3 && settingsInfo.tp.join(',') === 'atelier,studio,darkroom' && settingsInfo.note && settingsInfo.secs === 10 && /#\/settings/.test(settingsInfo.hash) && wsInfo.name === 'Atelier Test' && wsInfo.replay, JSON.stringify({ settingsInfo, wsInfo }));
 await shot('settings_atelier');
 await click('#set-replay');
 await poll(`!document.getElementById('onboard').hidden`, 12000);

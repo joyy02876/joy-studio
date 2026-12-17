@@ -11,6 +11,16 @@ import {
 import { createWheel } from './wheels.js?v=59';
 import { CloudAccount } from './account.js?v=59';
 import { initSmartSort, openSmart, closeSmart, isSmartOpen, rerenderSmartSort } from './smartsort.js?v=59';
+import * as adaptive from './adaptive.js?v=59';
+import {
+  initPhotoCoach, onPhotoChange, onLeaveEdit, openCoach, closeCoach, toggleCoach, isCoachOpen,
+  getCoachCounts, rerenderCoach, guidancePaneHTML, bindGuidancePane,
+} from './coach.js?v=59';
+import { mergeCoachFields } from './coach-engine.js?v=59';
+import { initConsistency, openConsistency, getConsistencySnapshot } from './consistency.js?v=59';
+import { mergeConsistencyFields } from './consistency-engine.js?v=59';
+import { PROFILE_LEGACY, PROFILE_STUDIO, PROFILE_PREF_KEY, normalizeProfile, profileFor } from './colour-profile.js?v=59';
+import * as rawdiag from './rawdiag.js?v=59';
 
 const HSL_KEYS = HSL_CHANNELS.map(([key]) => key);
 const GRADES = ['shadows', 'midtones', 'highlights', 'global'];
@@ -202,7 +212,7 @@ function newEdit() {
     ca: 0, vigCorr: 0,
     rotate: 0, perspV: 0, perspH: 0, distortion: 0,
     flipH: false, flipV: false, orientation: 0, lensCorr: false,
-    wbMode: 'shot',
+    wbMode: 'shot', profile: PROFILE_LEGACY,
     hsl: hslZero(), grading: gradeZero(), curves: identityCurves(),
     crop: { x: 0, y: 0, w: 1, h: 1 },
   };
@@ -500,7 +510,20 @@ const els = {
   pvNote: $('#pv-note'),
   pvGrid: $('#pv-grid'),
   onboard: $('#onboard'),
+  guidanceStrip: $('#guidance-strip'),
+  tour: $('#tour'),
+  tourSpot: $('#tour-spot'),
+  tourCard: $('#tour-card'),
+  tourKicker: $('#tour-kicker'),
+  tourTitle: $('#tour-title'),
+  tourBody: $('#tour-body'),
+  tourSkip: $('#tour-skip'),
+  tourBack: $('#tour-back'),
+  tourNext: $('#tour-next'),
   obStart: $('#ob-start'),
+  obLevels: $('#ob-levels'),
+  obLevelBack: $('#ob-level-back'),
+  obLevelNext: $('#ob-level-next'),
   obExplore: $('#ob-explore'),
   obClose: $('#ob-close'),
   obName: $('#ob-name'),
@@ -673,9 +696,11 @@ function undoEdit(id = state.current) {
   if (!id) return false;
   const h = editHist[id];
   if (!h || h.idx <= 0) { toast(t('hist.none')); return false; }
+  const undone = h.stack[h.idx]?.label || '';
   h.idx -= 1;
   applyHistEntry(id, h.stack[h.idx]);
   saveEditHist();
+  adaptive.noteUndo(undone);
   toast(t('hist.undone'), 1200);
   return true;
 }
@@ -991,6 +1016,7 @@ function normalizeEdit(raw = {}) {
   e.flipV = !!raw.flipV;
   e.orientation = ((Math.round(Number(raw.orientation) || 0) % 4) + 4) % 4;
   e.lensCorr = !!raw.lensCorr;
+  e.profile = normalizeProfile(raw.profile);
   e.wbMode = ['shot', 'auto', 'custom'].includes(raw.wbMode)
     ? raw.wbMode
     : (e.temp !== 0 || e.tint !== 0 ? 'custom' : 'shot');
@@ -1019,8 +1045,23 @@ function normalizeEdit(raw = {}) {
   return e;
 }
 
+function profileDefaultPref() {
+  try {
+    return normalizeProfile(localStorage.getItem(PROFILE_PREF_KEY));
+  } catch {
+    return PROFILE_LEGACY;
+  }
+}
+
+function setProfileDefaultPref(v) {
+  const id = normalizeProfile(v);
+  try { localStorage.setItem(PROFILE_PREF_KEY, id); } catch { /* private mode: keep in memory */ }
+  return id;
+}
+
 function ensureEdit(id) {
   const edit = normalizeEdit(edits[id]);
+  if (developSignature(edit) === developSignature(DEFAULTS)) edit.profile = profileDefaultPref();
   edits[id] = edit;
   return edit;
 }
@@ -1033,6 +1074,7 @@ function applyEdit(target, source) {
   target.flipV = next.flipV;
   target.orientation = next.orientation;
   target.lensCorr = next.lensCorr;
+  target.profile = next.profile;
   target.wbMode = next.wbMode;
   target.curves = next.curves;
   target.hsl = next.hsl;
@@ -1134,6 +1176,7 @@ function toGL(edit, photo = null) {
     nrCDetail: e.nrColorDetail / 100,
     nrCSmooth: e.nrColorSmooth / 100,
     ca: e.ca / 100,
+    profile59: e.profile === PROFILE_STUDIO,
     vigCorr: clamp(e.vigCorr / 100 + (lens ? lens.vig : 0), -1, 1),
     rot: e.rotate,
     perspV: e.perspV / 100,
@@ -2833,7 +2876,8 @@ function setLibCollection(view) {
 }
 
 const addedOf = (p) => +p.added || +p.importedAt || +p.time || 0;
-const hasEdits = (p) => !!p && !sameEdit(ensureEdit(p.id), DEFAULTS);
+const developSignature = (e) => JSON.stringify({ ...normalizeEdit(e), profile: PROFILE_LEGACY });
+const hasEdits = (p) => !!p && developSignature(ensureEdit(p.id)) !== developSignature(DEFAULTS);
 const pad2 = (n) => String(n).padStart(2, '0');
 function shotDate(p) {
   const t = +p?.time || Date.parse(p?.taken || '') || 0;
@@ -3413,6 +3457,8 @@ function renderSelBar() {
   els.libSelRemove.textContent = inFolder ? t('lib.removeLib') : t('lib.removeBrowser');
   els.libSelDel.textContent = t('lib.deleteBrowser');
   els.libSelMove.hidden = !lib.folders.length;
+  const csBtn = $('#lib-sel-consistency');
+  if (csBtn) csBtn.disabled = libConsistencyIds().length < 2;
 }
 
 function folderMeta(f) {
@@ -5189,7 +5235,7 @@ async function sidecarForPhoto(p, destDir, srcName, destName) {
     blob = await sc.handle.getFile();
   } else {
     const edit = edits[p.id];
-    if (edit && !sameEdit(edit, DEFAULTS)) {
+    if (edit && developSignature(edit) !== developSignature(DEFAULTS)) {
       blob = new Blob([buildPresetXmp(edit)], { type: 'application/rdf+xml' });
     }
   }
@@ -6222,6 +6268,8 @@ const MIX_HUE = {
 
 const PANEL_UI_KEY = 'joy.panelUI.v1';
 const panelUI = Object.assign({}, readStore(PANEL_UI_KEY, {}));
+const GROUP_LEARN = { light: 1, color: 1, effects: 1, creative: 1, detail: 1, optics: 1, mixer: 1, grading: 1, curve: 1 };
+const ADV_GROUPS = new Set(['creative', 'detail', 'optics', 'mixer', 'grading', 'curve']);
 
 function savePanelUI() {
   try {
@@ -6235,12 +6283,20 @@ function makePanelGroup(key, title, headExtra = '') {
   const el = document.createElement('div');
   const collapsed = !!panelUI[key];
   el.className = `group${collapsed ? ' collapsed' : ''}`;
+  if (ADV_GROUPS.has(key)) el.dataset.adv = '1';
   el.innerHTML = `<div class="grp-head">
       <button class="grp-toggle${collapsed ? ' closed' : ''}" aria-expanded="${!collapsed}">
         <span class="pp-chev" aria-hidden="true"></span><span class="grp-title">${esc(title)}</span>
       </button>${headExtra}
     </div>
     <div class="grp-body"></div>`;
+  const body = el.querySelector('.grp-body');
+  if (GROUP_LEARN[key]) {
+    const note = document.createElement('p');
+    note.className = 'learn-note';
+    note.innerHTML = `<b>${esc(t('learn.label'))}</b> ${esc(t(`learn.note.${key}`))}`;
+    body.append(note);
+  }
   const toggle = el.querySelector('.grp-toggle');
   toggle.addEventListener('click', () => {
     const now = !panelUI[key];
@@ -7180,6 +7236,7 @@ function buildPanel() {
         scheduleRender();
         saveSoon();
         scheduleHistory(state.current, `slider.${spec.key}`);
+        adaptive.noteSlider(spec.key);
       },
     });
     if (spec.key === 'temp') el.classList.add('wb-grad', 'wb-temp');
@@ -7222,7 +7279,38 @@ function buildPanel() {
   buildMixer(colorBody);
   syncMix();
   syncGrade();
+  buildAdvToggle();
+  syncAdvToggle();
   renderPresets();
+}
+
+function buildAdvToggle() {
+  if (!els.panelScroll) return;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'adv-toggle';
+  btn.id = 'adv-toggle';
+  btn.innerHTML = `<span class="adv-label"></span><span class="adv-n"></span>`;
+  btn.addEventListener('click', () => {
+    const x = adaptive.getExperience();
+    if (adaptive.advCollapsed(x)) adaptive.setAdvOpen(true);
+    else adaptive.setAdvOpen(false);
+  });
+  els.panelScroll.append(btn);
+}
+
+function syncAdvToggle() {
+  const btn = $('#adv-toggle');
+  if (!btn || !els.panelScroll) return;
+  const x = adaptive.getExperience();
+  const collapsed = adaptive.advCollapsed(x);
+  els.panelScroll.classList.toggle('adv-collapsed', collapsed);
+  btn.hidden = !(x.level === 'learner' && !adaptive.mastery(x).basics);
+  const n = els.panelScroll.querySelectorAll('.group[data-adv="1"]').length;
+  btn.dataset.open = x.advOpen ? '1' : '0';
+  btn.setAttribute('aria-expanded', String(!!x.advOpen));
+  btn.querySelector('.adv-label').textContent = collapsed ? t('learn.advShow') : t('learn.advHide');
+  btn.querySelector('.adv-n').textContent = t('learn.advCount', { n });
 }
 
 function syncPanel() {
@@ -7276,6 +7364,8 @@ function updateFilmstrip() {
       els.filmstrip.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
     }
   }
+  const csTools = $('#strip-tools');
+  if (csTools) csTools.hidden = state.devSel.size < 1;
 }
 
 function updateEditTab() {
@@ -7336,6 +7426,8 @@ async function enterEdit(id) {
   renderPresets();
   updateFilmstrip();
   document.title = `${t('title.edit')} — ${p.title}`;
+  onPhotoChange(id);
+  renderGuidanceStrip();
   if (p.failed) {
     openPreviewIssue(p);
     return;
@@ -7364,6 +7456,8 @@ async function enterEdit(id) {
 function showDevelopEmpty() {
   state.preview = null;
   state.view = 'edit';
+  onPhotoChange(null);
+  renderGuidanceStrip();
   if (cull.cine) setCine(false);
   els.viewer.hidden = true;
   els.viewCull.hidden = true;
@@ -7568,13 +7662,14 @@ async function pickVideoCodec(format, width, height, bitrate, framerate) {
   return null;
 }
 
-function wipeAt(t, dur) {
-  const x = t / dur;
-  const hold = 0.15;
-  const sweep = 0.35;
+const WIPE_SPEED = { slow: [0.08, 0.42], normal: [0.15, 0.35], fast: [0.24, 0.26] };
+
+function wipeAt(t, dur, speed = 'normal') {
+  const [hold, sweep] = WIPE_SPEED[speed] || WIPE_SPEED.normal;
+  const x = clamp(t / Math.max(1e-6, dur), 0, 1);
   if (x < hold) return 1;
   if (x < hold + sweep) return 1 - (x - hold) / sweep;
-  if (x < hold + sweep + hold) return 0;
+  if (x < 2 * hold + sweep) return 0;
   return clamp((x - 2 * hold - sweep) / sweep, 0, 1);
 }
 
@@ -7600,52 +7695,123 @@ function drawBATag(ctx, text, x, y, size, align) {
   ctx.restore();
 }
 
-function drawBAFrame(ctx, before, after, w, h, p, vertical, tagBefore, tagAfter) {
-  ctx.drawImage(after, 0, 0, w, h);
-  const pos = Math.round(p * (vertical ? h : w));
-  if (pos > 0) {
+function drawCoverRect(ctx, img, dx, dy, dw, dh) {
+  const iw = img.width || 1;
+  const ih = img.height || 1;
+  const s = Math.max(dw / iw, dh / ih);
+  const sw = dw / s;
+  const sh = dh / s;
+  ctx.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, dx, dy, dw, dh);
+}
+
+function drawBAFrame(ctx, before, after, w, h, p, vertical, tagBefore, tagAfter, opts = {}) {
+  const style = opts.style === 'split' || opts.style === 'fade' ? opts.style : 'wipe';
+  const ratio = clamp(Number.isFinite(opts.ratio) ? opts.ratio : 0.5, 0.05, 0.95);
+  let pos = 0;
+  if (style === 'fade') {
+    ctx.drawImage(after, 0, 0, w, h);
+    const a = clamp(p, 0, 1);
+    if (a >= 1) {
+      ctx.drawImage(before, 0, 0, w, h);
+    } else if (a > 0) {
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.drawImage(before, 0, 0, w, h);
+      ctx.restore();
+    }
+  } else if (style === 'split') {
+    ctx.drawImage(after, 0, 0, w, h);
+    pos = Math.round(ratio * (vertical ? h : w));
     ctx.save();
     ctx.beginPath();
     if (vertical) ctx.rect(0, 0, w, pos);
     else ctx.rect(0, 0, pos, h);
     ctx.clip();
-    ctx.drawImage(before, 0, 0, w, h);
+    if (vertical) drawCoverRect(ctx, before, 0, 0, w, pos);
+    else drawCoverRect(ctx, before, 0, 0, pos, h);
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();
+    if (vertical) ctx.rect(0, pos, w, h - pos);
+    else ctx.rect(pos, 0, w - pos, h);
+    ctx.clip();
+    if (vertical) drawCoverRect(ctx, after, 0, pos, w, h - pos);
+    else drawCoverRect(ctx, after, pos, 0, w - pos, h);
+    ctx.restore();
+  } else {
+    ctx.drawImage(after, 0, 0, w, h);
+    pos = Math.round(clamp(p, 0, 1) * (vertical ? h : w));
+    if (pos > 0) {
+      ctx.save();
+      ctx.beginPath();
+      if (vertical) ctx.rect(0, 0, w, pos);
+      else ctx.rect(0, 0, pos, h);
+      ctx.clip();
+      ctx.drawImage(before, 0, 0, w, h);
+      ctx.restore();
+    }
+  }
+  if (style !== 'fade') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    if (vertical) ctx.fillRect(0, pos - 1, w, 2);
+    else ctx.fillRect(pos - 1, 0, 2, h);
+    const cx = vertical ? w / 2 : pos;
+    const cy = vertical ? pos : h / 2;
+    const r = Math.max(14, Math.round(Math.min(w, h) * 0.016));
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(12, 13, 15, 0.6)';
+    ctx.fill();
+    ctx.lineWidth = Math.max(2, Math.round(h * 0.0026));
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    for (const dir of [-1, 1]) {
+      ctx.beginPath();
+      if (vertical) {
+        ctx.moveTo(cx - r * 0.34, cy + dir * r * 0.46);
+        ctx.lineTo(cx, cy + dir * r * 0.16);
+        ctx.lineTo(cx + r * 0.34, cy + dir * r * 0.46);
+      } else {
+        ctx.moveTo(cx + dir * r * 0.46, cy - r * 0.34);
+        ctx.lineTo(cx + dir * r * 0.16, cy);
+        ctx.lineTo(cx + dir * r * 0.46, cy + r * 0.34);
+      }
+      ctx.lineWidth = Math.max(2, Math.round(h * 0.0032));
+      ctx.stroke();
+    }
     ctx.restore();
   }
-  ctx.save();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-  if (vertical) ctx.fillRect(0, pos - 1, w, 2);
-  else ctx.fillRect(pos - 1, 0, 2, h);
-  const cx = vertical ? w / 2 : pos;
-  const cy = vertical ? pos : h / 2;
-  const r = Math.max(14, Math.round(Math.min(w, h) * 0.016));
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(12, 13, 15, 0.6)';
-  ctx.fill();
-  ctx.lineWidth = Math.max(2, Math.round(h * 0.0026));
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-  ctx.stroke();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-  for (const dir of [-1, 1]) {
-    ctx.beginPath();
-    if (vertical) {
-      ctx.moveTo(cx - r * 0.34, cy + dir * r * 0.46);
-      ctx.lineTo(cx, cy + dir * r * 0.16);
-      ctx.lineTo(cx + r * 0.34, cy + dir * r * 0.46);
-    } else {
-      ctx.moveTo(cx + dir * r * 0.46, cy - r * 0.34);
-      ctx.lineTo(cx + dir * r * 0.16, cy);
-      ctx.lineTo(cx + dir * r * 0.46, cy + r * 0.34);
-    }
-    ctx.lineWidth = Math.max(2, Math.round(h * 0.0032));
-    ctx.stroke();
-  }
-  ctx.restore();
   const size = Math.max(18, Math.round(h * 0.03));
   drawBATag(ctx, tagBefore, size * 0.9, size * 0.95, size, 'left');
   drawBATag(ctx, tagAfter, w - size * 0.9, size * 0.95, size, 'right');
+}
+
+function drawJoyWordmark(ctx, w, h, pad) {
+  const size = Math.max(16, Math.round(h * 0.03));
+  ctx.save();
+  ctx.font = `800 ${Math.round(size * 0.72)}px system-ui, -apple-system, sans-serif`;
+  ctx.textBaseline = 'middle';
+  const label = 'JOY STUDIO';
+  const tw = ctx.measureText(label).width;
+  const boxW = tw + size * 1.5;
+  const boxH = size * 1.42;
+  const bx = w - pad - boxW;
+  const by = h - pad - boxH;
+  ctx.globalAlpha = 0.92;
+  ctx.fillStyle = 'rgba(10, 11, 13, 0.55)';
+  if (ctx.roundRect) {
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, boxH * 0.22);
+    ctx.fill();
+  } else {
+    ctx.fillRect(bx, by, boxW, boxH);
+  }
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+  ctx.fillText(label, bx + size * 0.75, by + boxH / 2 + 1);
+  ctx.restore();
 }
 
 function drawVideoOverlays(ctx, w, h, watermark, presetName) {
@@ -7653,7 +7819,9 @@ function drawVideoOverlays(ctx, w, h, watermark, presetName) {
   if (presetName) {
     drawBATag(ctx, presetName, pad, h - pad, Math.max(16, Math.round(h * 0.026)), 'left');
   }
-  if (watermark && watermark.width) {
+  if (watermark === 'joy') {
+    drawJoyWordmark(ctx, w, h, pad);
+  } else if (watermark && watermark.width) {
     const mw = Math.min(w * 0.18, (h * 0.11 * watermark.width) / watermark.height);
     const mh = (mw * watermark.height) / watermark.width;
     ctx.save();
@@ -7849,46 +8017,79 @@ function muxMp4({ width, height, fps, samples, description }) {
   return new Blob([ftyp, mp4u32(mdatPayload.length + 8), mp4fourcc('mdat'), mdatPayload, moov], { type: 'video/mp4' });
 }
 
-const VIDEO_FRAMES = { '16:9': [1920, 1080], '9:16': [1080, 1920], '4:5': [1080, 1350], '1:1': [1080, 1080] };
+const VIDEO_TIERS = {
+  '1080': { '16:9': [1920, 1080], '9:16': [1080, 1920], '4:5': [1080, 1350], '1:1': [1080, 1080] },
+  '720': { '16:9': [1280, 720], '9:16': [720, 1280], '4:5': [720, 900], '1:1': [720, 720] },
+};
 
-async function encodeBeforeAfterVideo(p, { seconds, aspect = 'orig', wipe = 'h', format = 'mp4', watermark = null, presetName = '' }, onProgress, isCancelled) {
+function videoDims(aspect, res, baseW, baseH) {
+  const tier = VIDEO_TIERS[res === '720' ? '720' : '1080'];
+  const fixed = tier[aspect];
+  if (fixed) return fixed.slice();
+  const long = res === '720' ? 720 : 1080;
+  const scale = Math.min(1, long / Math.max(baseW, baseH));
+  return [Math.max(2, Math.round((baseW * scale) / 2) * 2), Math.max(2, Math.round((baseH * scale) / 2) * 2)];
+}
+
+function makeFramed(base, vw, vh) {
+  if (base.width === vw && base.height === vh) return base;
+  const framed = document.createElement('canvas');
+  framed.width = vw;
+  framed.height = vh;
+  const fctx = framed.getContext('2d', { alpha: false });
+  fctx.imageSmoothingQuality = 'high';
+  drawCoverRect(fctx, base, 0, 0, vw, vh);
+  return framed;
+}
+
+async function photoBase(p) {
   const img = await loadImage(p.originalUrl && !p.raw ? p.originalUrl : p.large);
   const edit = ensureEdit(p.id);
-  const base = cropSource(orientedSource(img, orientationOf(edit)), normCrop(edit.crop));
+  return { edit, base: cropSource(orientedSource(img, orientationOf(edit)), normCrop(edit.crop)) };
+}
+
+/* Renders a before/after clip for one photo or an equal-split sequence.
+   Every frame is drawn from the real edits with the same drawBAFrame /
+   drawVideoOverlays used by the live preview. */
+async function encodeBeforeAfterVideo(p, opts, onProgress, isCancelled) {
+  const {
+    seconds, aspect = 'orig', wipe = 'h', format = 'mp4', watermark = null, presetName = '',
+    style = 'wipe', speed = 'normal', res = '1080', photos = null,
+  } = opts || {};
+  const list = Array.isArray(photos) && photos.length ? photos : [p];
   const fps = 30;
-  const fixed = VIDEO_FRAMES[aspect];
-  let vw;
-  let vh;
-  let framed = base;
-  if (fixed) {
-    [vw, vh] = fixed;
-    const s = Math.max(vw / base.width, vh / base.height);
-    const sw = vw / s;
-    const sh = vh / s;
-    framed = document.createElement('canvas');
-    framed.width = vw;
-    framed.height = vh;
-    const fctx = framed.getContext('2d', { alpha: false });
-    fctx.imageSmoothingQuality = 'high';
-    fctx.drawImage(base, (base.width - sw) / 2, (base.height - sh) / 2, sw, sh, 0, 0, vw, vh);
-  } else {
-    const scale = Math.min(1, 1080 / Math.max(base.width, base.height));
-    vw = Math.max(2, Math.round((base.width * scale) / 2) * 2);
-    vh = Math.max(2, Math.round((base.height * scale) / 2) * 2);
-  }
+  const tier = res === '720' ? '720' : '1080';
+  const first = await photoBase(list[0]);
+  const [vw, vh] = videoDims(aspect, tier, first.base.width, first.base.height);
   const bitrate = Math.min(16_000_000, Math.max(3_000_000, Math.round(vw * vh * fps * (format === 'mp4' ? 0.14 : 0.09))));
   const codec = await pickVideoCodec(format, vw, vh, bitrate, fps);
   if (!codec) throw Object.assign(new Error(t(format === 'mp4' ? 'video.noMp4' : 'video.noCodec')), { code: 'NOCODEC' });
 
-  const gl = toGL(edit, p);
-  const after = renderToCompat(framed, gl, vw, vh);
-  const before = renderToCompat(framed, gl, vw, vh, true);
+  const totalFrames = Math.max(1, Math.round(seconds * fps));
+  const clips = [];
+  const rendered = [];
+  for (let k = 0; k < list.length; k += 1) {
+    const ph = list[k];
+    const src = k === 0 ? first : await photoBase(ph);
+    const framed = makeFramed(src.base, vw, vh);
+    const gl = toGL(src.edit, ph);
+    const after = renderToCompat(framed, gl, vw, vh);
+    const before = renderToCompat(framed, gl, vw, vh, true);
+    rendered.push(after, before);
+    clips.push({ before, after, frames: 0 });
+  }
+  let left = totalFrames;
+  for (let k = 0; k < clips.length; k += 1) {
+    const n = Math.floor(left / (clips.length - k));
+    clips[k].frames = n;
+    left -= n;
+  }
+
   const comp = document.createElement('canvas');
   comp.width = vw;
   comp.height = vh;
   const ctx = comp.getContext('2d', { alpha: false });
 
-  const frames = Math.round(seconds * fps);
   const chunks = [];
   let encErr = null;
   let avcDesc = null;
@@ -7911,37 +8112,47 @@ async function encodeBeforeAfterVideo(p, { seconds, aspect = 'orig', wipe = 'h',
   const vertical = wipe === 'v';
   let lastKey = -Infinity;
   let cancelled = false;
+  let i = 0;
   try {
-    for (let i = 0; i < frames; i += 1) {
-      if (isCancelled?.()) { cancelled = true; break; }
-      if (encErr) throw encErr;
-      const tSec = i / fps;
-      drawBAFrame(ctx, before, after, vw, vh, wipeAt(tSec, seconds), vertical, tagBefore, tagAfter);
-      drawVideoOverlays(ctx, vw, vh, watermark, presetName);
-      const frame = new VideoFrame(comp, {
-        timestamp: Math.round((i * 1e6) / fps),
-        duration: Math.round(1e6 / fps),
-      });
-      const key = i - lastKey >= fps * 2;
-      if (key) lastKey = i;
-      encoder.encode(frame, { keyFrame: key });
-      frame.close();
-      onProgress?.(i + 1, frames);
-      if (encoder.encodeQueueSize > 12) {
-        while (encoder.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 8));
-      } else {
-        await new Promise((r) => setTimeout(r, 0));
+    for (let k = 0; k < clips.length && !cancelled; k += 1) {
+      const clip = clips[k];
+      if (!clip.frames) continue;
+      const clipDur = clip.frames / fps;
+      for (let j = 0; j < clip.frames; j += 1) {
+        if (isCancelled?.()) { cancelled = true; break; }
+        if (encErr) throw encErr;
+        const pFrame = wipeAt(j / fps, clipDur, speed);
+        drawBAFrame(ctx, clip.before, clip.after, vw, vh, pFrame, vertical, tagBefore, tagAfter, { style });
+        drawVideoOverlays(ctx, vw, vh, watermark, presetName);
+        const frame = new VideoFrame(comp, {
+          timestamp: Math.round((i * 1e6) / fps),
+          duration: Math.round(1e6 / fps),
+        });
+        const key = i - lastKey >= fps * 2;
+        if (key) lastKey = i;
+        encoder.encode(frame, { keyFrame: key });
+        frame.close();
+        i += 1;
+        onProgress?.(i, totalFrames);
+        if (encoder.encodeQueueSize > 12) {
+          while (encoder.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 8));
+        } else {
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
     }
     if (!cancelled) await encoder.flush();
   } finally {
     if (encoder.state === 'configured') encoder.close();
-    after.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
-    before.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+    for (const c of rendered) c.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
   }
   if (cancelled) return null;
   if (encErr) throw encErr;
 
+  const meta = {
+    width: vw, height: vh, codec, seconds, style, speed, wipe, res: tier,
+    frames: i, photos: clips.length,
+  };
   if (format === 'mp4') {
     if (!avcDesc) throw new Error('Encoder did not provide an avcC description');
     const blob = muxMp4({
@@ -7951,7 +8162,7 @@ async function encodeBeforeAfterVideo(p, { seconds, aspect = 'orig', wipe = 'h',
       samples: chunks.map((c) => ({ data: c.data, key: c.key })),
       description: avcDesc,
     });
-    return { blob, width: vw, height: vh, codec, seconds, format: 'mp4' };
+    return { ...meta, blob, format: 'mp4' };
   }
 
   const clusters = [];
@@ -7964,8 +8175,21 @@ async function encodeBeforeAfterVideo(p, { seconds, aspect = 'orig', wipe = 'h',
     }
     cur.frames.push({ rel: ms - cur.time, key: c.key, data: c.data });
   }
-  const blob = muxWebm({ width: vw, height: vh, codec, fps, durationMs: Math.round((frames / fps) * 1000), clusters });
-  return { blob, width: vw, height: vh, codec, seconds, format: 'webm' };
+  const blob = muxWebm({ width: vw, height: vh, codec, fps, durationMs: Math.round((i / fps) * 1000), clusters });
+  return { ...meta, blob, format: 'webm' };
+}
+
+window.__joyVideo = {
+  version: 59,
+  wipeAt, drawBAFrame, drawVideoOverlays, videoDims, encodeBeforeAfterVideo, openVideoExport,
+  lastResult: null, lastError: null, ctl: null,
+};
+
+function videoSourcePhotos() {
+  const ids = [];
+  if (state.current) ids.push(state.current);
+  for (const id of state.devSel || []) if (!ids.includes(id)) ids.push(id);
+  return ids.map((id) => photoById(id)).filter((p) => p && !p.failed);
 }
 
 async function openVideoExport() {
@@ -7976,6 +8200,7 @@ async function openVideoExport() {
     openPreviewIssue(p);
     return;
   }
+  const seqPhotos = videoSourcePhotos().length >= 2 ? videoSourcePhotos() : null;
   const hasWebCodecs = typeof VideoEncoder === 'function' && typeof VideoFrame === 'function';
   const mp4Codec = hasWebCodecs ? await pickVideoCodec('mp4', 1920, 1080, 8_000_000, 30) : null;
   const webmCodec = hasWebCodecs ? await pickVideoCodec('webm', 1280, 720, 4_000_000, 30) : null;
@@ -7984,6 +8209,34 @@ async function openVideoExport() {
   const lastPreset = state.lastPreset ? presetById(state.lastPreset) : null;
   const presetVal = lastPreset ? lastPreset.name.replace(/&/g, '&amp;').replace(/"/g, '&quot;') : '';
   openModal(`<h3>${t('video.title')}</h3>
+    <div class="vprev-wrap">
+      <div class="vprev-stage"><canvas id="v-preview" width="2" height="2" aria-label="${t('video.preview')}"></canvas></div>
+      <div class="vprev-ctl">
+        <button class="tbtn" id="v-play" type="button">${t('video.pause')}</button>
+        <input type="range" id="v-scrub" min="0" max="1000" value="0" aria-label="${t('video.preview')}">
+      </div>
+      <p class="mnote" id="v-prev-info">${t('video.preparing')}</p>
+      <p class="mnote">${t('video.previewNote')}</p>
+    </div>
+    <div class="mrow"><label>${t('video.source')}</label><select id="v-source">
+      <option value="current" selected>${t('video.sourceCurrent')}</option>
+      ${seqPhotos ? `<option value="seq">${esc(t('video.sourceSeq', { n: seqPhotos.length }))}</option>` : ''}
+    </select></div>
+    ${seqPhotos ? `<p class="mnote" id="v-seq-note" hidden>${esc(t('video.seqNote', { n: seqPhotos.length }))}</p>` : ''}
+    <div class="mrow"><label>${t('video.style')}</label><select id="v-style">
+      <option value="wipe" selected>${t('video.styleWipe')}</option>
+      <option value="split">${t('video.styleSplit')}</option>
+      <option value="fade">${t('video.styleFade')}</option>
+    </select></div>
+    <div class="mrow"><label>${t('video.wipe')}</label><select id="v-wipe">
+      <option value="h" selected>${t('video.wipeH')}</option>
+      <option value="v">${t('video.wipeV')}</option>
+    </select></div>
+    <div class="mrow"><label>${t('video.speed')}</label><select id="v-speed">
+      <option value="slow">${t('video.speedSlow')}</option>
+      <option value="normal" selected>${t('video.speedNormal')}</option>
+      <option value="fast">${t('video.speedFast')}</option>
+    </select></div>
     <div class="mrow"><label>${t('video.length')}</label><select id="v-len">
       <option value="5" selected>${t('video.secs', { n: 5 })}</option>
       <option value="10">${t('video.secs', { n: 10 })}</option>
@@ -7996,15 +8249,20 @@ async function openVideoExport() {
       <option value="1:1">${t('video.aspect11')}</option>
       <option value="orig">${t('video.aspectOrig')}</option>
     </select></div>
-    <div class="mrow"><label>${t('video.wipe')}</label><select id="v-wipe">
-      <option value="h" selected>${t('video.wipeH')}</option>
-      <option value="v">${t('video.wipeV')}</option>
+    <div class="mrow"><label>${t('video.resolution')}</label><select id="v-res">
+      <option value="1080" selected>${t('video.res1080')}</option>
+      <option value="720">${t('video.res720')}</option>
     </select></div>
     <div class="mrow"><label>${t('video.format')}</label><select id="v-fmt">
       <option value="mp4" ${mp4Codec ? 'selected' : 'disabled'}>${t('video.fmtMp4')}</option>
       <option value="webm" ${!mp4Codec && webmCodec ? 'selected' : ''} ${webmCodec ? '' : 'disabled'}>${t('video.fmtWebm')}</option>
     </select></div>
-    <div class="mrow"><label>${t('video.wm')}</label>
+    <div class="mrow"><label>${t('video.wmMode')}</label><select id="v-wm-mode">
+      <option value="none" selected>${t('video.wmModeNone')}</option>
+      <option value="joy">${t('video.wmModeJoy')}</option>
+      <option value="logo">${t('video.wmModeLogo')}</option>
+    </select></div>
+    <div class="mrow" id="v-wm-row" hidden><label>${t('video.wm')}</label>
       <input type="file" id="v-wm-file" accept="image/png,image/jpeg,image/webp" hidden>
       <button class="tbtn" id="v-wm-pick">${t('video.wmPick')}</button>
       <span class="mnote" id="v-wm-name">${t('video.wmNone')}</span>
@@ -8025,12 +8283,139 @@ async function openVideoExport() {
     </div>`);
   let cancelFlag = false;
   let wmImg = null;
+  const previewEl = $('#v-preview');
+  let preview = null;
+  let previewToken = 0;
+  let previewState = { ready: false, playing: false, time: 0, style: 'wipe', speed: 'normal', aspect: '', res: '', source: 'current', w: 0, h: 0, outW: 0, outH: 0, photos: 1, error: null };
+  let rafId = 0;
+  let playing = true;
+  let playStart = 0;
+  let previewTime = 0;
+  let presetTimer = 0;
+
+  const opts = () => {
+    const wmMode = $('#v-wm-mode').value;
+    return {
+      seconds: +$('#v-len').value,
+      aspect: $('#v-aspect').value,
+      res: $('#v-res').value,
+      style: $('#v-style').value,
+      wipe: $('#v-wipe').value,
+      speed: $('#v-speed').value,
+      format: $('#v-fmt').value,
+      source: $('#v-source').value,
+      watermark: wmMode === 'joy' ? 'joy' : wmMode === 'logo' ? wmImg : null,
+      presetName: $('#v-preset').value.trim(),
+    };
+  };
+
+  const paintPreview = (tSec) => {
+    if (!preview || !previewEl.isConnected || !previewEl.getContext) return;
+    const pctx = previewEl.getContext('2d');
+    if (!pctx) return;
+    const o = opts();
+    const dur = Math.max(0.001, preview.frames / 30);
+    const pFrame = wipeAt(tSec, dur, o.speed);
+    drawBAFrame(pctx, preview.before, preview.after, preview.w, preview.h, pFrame, o.wipe === 'v', t('editor.beforeTag'), t('editor.afterTag'), { style: o.style });
+    drawVideoOverlays(pctx, preview.w, preview.h, o.watermark, o.presetName);
+  };
+
+  const tick = (now) => {
+    rafId = 0;
+    if (!previewEl.isConnected || !preview || !playing) return;
+    const dur = Math.max(0.001, preview.frames / 30);
+    if (!playStart) playStart = now - previewTime * 1000;
+    previewTime = ((now - playStart) / 1000) % dur;
+    paintPreview(previewTime);
+    const scrub = $('#v-scrub');
+    if (scrub) scrub.value = String(Math.round((previewTime / dur) * 1000));
+    previewState.time = Math.round(previewTime * 1000) / 1000;
+    rafId = requestAnimationFrame(tick);
+  };
+  const stopPlay = () => { if (rafId) cancelAnimationFrame(rafId); rafId = 0; };
+  const startPlay = () => {
+    if (!preview || rafId || !previewEl.isConnected) return;
+    playing = true;
+    playStart = 0;
+    const btn = $('#v-play');
+    if (btn) btn.textContent = t('video.pause');
+    previewState.playing = true;
+    rafId = requestAnimationFrame(tick);
+  };
+  const pausePlay = () => {
+    playing = false;
+    stopPlay();
+    const btn = $('#v-play');
+    if (btn) btn.textContent = t('video.play');
+    previewState.playing = false;
+  };
+
+  const buildPreview = async () => {
+    if (!previewEl.isConnected) return;
+    const token = ++previewToken;
+    const el = $('#v-preview');
+    if (!el) return;
+    const o = opts();
+    const wasPlaying = playing;
+    pausePlay();
+    previewState.ready = false;
+    previewState.error = null;
+    const ph = o.source === 'seq' && seqPhotos ? seqPhotos[0] : p;
+    let built = null;
+    try {
+      const { edit, base } = await photoBase(ph);
+      if (token !== previewToken || !el.isConnected) return;
+      const [vw, vh] = videoDims(o.aspect, o.res, base.width, base.height);
+      const s = 360 / Math.max(vw, vh);
+      const pvW = Math.max(2, Math.round((vw * s) / 2) * 2);
+      const pvH = Math.max(2, Math.round((vh * s) / 2) * 2);
+      const framed = makeFramed(base, pvW, pvH);
+      const gl = toGL(edit, ph);
+      const after = renderToCompat(framed, gl, pvW, pvH);
+      const before = renderToCompat(framed, gl, pvW, pvH, true);
+      const copy = (src) => {
+        const c = document.createElement('canvas');
+        c.width = pvW;
+        c.height = pvH;
+        c.getContext('2d').drawImage(src, 0, 0, pvW, pvH);
+        src.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+        return c;
+      };
+      const beforeC = copy(before);
+      const afterC = copy(after);
+      const totalFrames = Math.max(1, Math.round(o.seconds * 30));
+      const n = o.source === 'seq' && seqPhotos ? seqPhotos.length : 1;
+      const firstClip = Math.floor(totalFrames / n) + (totalFrames % n ? 1 : 0);
+      built = { before: beforeC, after: afterC, w: pvW, h: pvH, frames: Math.max(1, firstClip), photos: n, outW: vw, outH: vh };
+    } catch (err) {
+      console.warn('Video preview failed', err);
+      if (token !== previewToken) return;
+      previewState.error = String(err?.message || err);
+      return;
+    }
+    if (token !== previewToken || !el.isConnected) return;
+    preview = built;
+    el.width = built.w;
+    el.height = built.h;
+    previewState = {
+      ...previewState, ready: true, style: o.style, speed: o.speed, aspect: o.aspect, res: o.res,
+      source: o.source, w: built.w, h: built.h, outW: built.outW, outH: built.outH, photos: built.photos, error: null,
+    };
+    const info = $('#v-prev-info');
+    if (info) info.textContent = t('video.previewInfo', { w: built.outW, h: built.outH });
+    previewTime = 0;
+    playStart = 0;
+    paintPreview(0);
+    if (wasPlaying) startPlay();
+  };
+
   const nameEl = $('#v-wm-name');
   const clearBtn = $('#v-wm-x');
   const setWatermark = (file) => {
     wmImg = null;
     clearBtn.hidden = true;
     nameEl.textContent = t('video.wmNone');
+    paintPreview(previewTime);
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
@@ -8039,6 +8424,7 @@ async function openVideoExport() {
         wmImg = im;
         nameEl.textContent = file.name;
         clearBtn.hidden = false;
+        paintPreview(previewTime);
       };
       im.onerror = () => { nameEl.textContent = t('video.wmNone'); };
       im.src = reader.result;
@@ -8048,11 +8434,67 @@ async function openVideoExport() {
   $('#v-wm-pick').onclick = () => $('#v-wm-file').click();
   $('#v-wm-file').onchange = (e) => setWatermark(e.target.files[0] || null);
   clearBtn.onclick = () => { $('#v-wm-file').value = ''; setWatermark(null); };
+  $('#v-wm-mode').onchange = () => {
+    $('#v-wm-row').hidden = $('#v-wm-mode').value !== 'logo';
+    paintPreview(previewTime);
+  };
   $('#v-fmt').onchange = () => {
     $('#v-fmtnote').textContent = $('#v-fmt').value === 'mp4' ? t('video.noteMp4') : t('video.noteWebm');
   };
-  $('#v-close').onclick = () => closeModal();
+  const onOption = () => {
+    const note = $('#v-seq-note');
+    if (note) note.hidden = $('#v-source').value !== 'seq';
+    buildPreview();
+  };
+  for (const id of ['#v-style', '#v-wipe', '#v-speed', '#v-len', '#v-aspect', '#v-res', '#v-source']) {
+    $(id).onchange = onOption;
+  }
+  $('#v-preset').oninput = () => {
+    clearTimeout(presetTimer);
+    presetTimer = setTimeout(() => paintPreview(previewTime), 120);
+  };
+  $('#v-play').onclick = () => {
+    if (playing) {
+      pausePlay();
+    } else {
+      playStart = 0;
+      startPlay();
+    }
+  };
+  $('#v-scrub').oninput = (e) => {
+    pausePlay();
+    if (!preview) return;
+    const dur = Math.max(0.001, preview.frames / 30);
+    previewTime = (Number(e.target.value) / 1000) * dur;
+    playStart = 0;
+    previewState.time = Math.round(previewTime * 1000) / 1000;
+    paintPreview(previewTime);
+  };
+  const closeVideo = () => { stopPlay(); closeModal(); };
+  $('#v-close').onclick = closeVideo;
   $('#v-cancel').onclick = () => { cancelFlag = true; };
+
+  window.__joyVideo.ctl = {
+    pause: pausePlay,
+    play: startPlay,
+    at: (tSec) => {
+      if (!preview || !previewEl.isConnected) return false;
+      pausePlay();
+      previewTime = Math.max(0, Number(tSec) || 0);
+      playStart = 0;
+      previewState.time = previewTime;
+      paintPreview(previewTime);
+      return true;
+    },
+    sample: (x, y) => {
+      if (!preview || !previewEl.isConnected) return null;
+      const d = previewEl.getContext('2d').getImageData(Math.round(x), Math.round(y), 1, 1).data;
+      return [d[0], d[1], d[2], d[3]];
+    },
+    get preview() { return { ...previewState }; },
+  };
+  buildPreview();
+
   $('#v-go').onclick = async () => {
     const go = $('#v-go');
     const prog = $('#v-prog');
@@ -8066,35 +8508,39 @@ async function openVideoExport() {
     prog.hidden = false;
     bar.style.width = '0%';
     txt.textContent = t('video.preparing');
+    window.__joyVideo.lastError = null;
+    pausePlay();
     try {
-      const out = await encodeBeforeAfterVideo(p, {
-        seconds: +$('#v-len').value,
-        aspect: $('#v-aspect').value,
-        wipe: $('#v-wipe').value,
-        format: $('#v-fmt').value,
-        watermark: wmImg,
-        presetName: $('#v-preset').value.trim(),
-      }, (i, n) => {
+      const o = opts();
+      const photos = o.source === 'seq' && seqPhotos ? seqPhotos : null;
+      const out = await encodeBeforeAfterVideo(p, { ...o, photos }, (i, n) => {
         bar.style.width = `${((i / n) * 100).toFixed(1)}%`;
         txt.textContent = t('video.rendering', { i, n });
       }, () => cancelFlag);
       if (!out) {
         toast(t('video.cancelled'));
-        closeModal();
+        closeVideo();
         return;
       }
+      window.__joyVideo.lastResult = {
+        width: out.width, height: out.height, codec: out.codec, seconds: out.seconds, format: out.format,
+        style: out.style, speed: out.speed, wipe: out.wipe, res: out.res, frames: out.frames, photos: out.photos, size: out.blob.size,
+      };
       const mb = (out.blob.size / 1048576).toFixed(1);
-      downloadBlob(out.blob, `${baseFileName(p)}_before-after.${out.format === 'mp4' ? 'mp4' : 'webm'}`);
+      downloadBlob(out.blob, `${baseFileName(p)}${photos ? '_sequence' : ''}_before-after.${out.format === 'mp4' ? 'mp4' : 'webm'}`);
       toast(t('video.exported', { w: out.width, h: out.height, mb }));
-      closeModal();
+      closeVideo();
     } catch (err) {
       console.error(err);
+      window.__joyVideo.lastError = { message: err?.message || String(err), code: err?.code || '' };
       txt.textContent = '';
       prog.hidden = true;
       toast(err?.code === 'NOCODEC' ? t('video.noCodec') : t('video.failed', { msg: err?.message || err }));
       go.disabled = false;
       cancelBtn.hidden = true;
       closeBtn.disabled = false;
+      playStart = 0;
+      startPlay();
     }
   };
 }
@@ -8490,6 +8936,8 @@ function refreshLanguage() {
   if (isSmartOpen()) rerenderSmartSort();
   syncSettingsButtons();
   buildPanel();
+  rerenderCoach();
+  renderGuidanceStrip();
   renderStages();
   if (state.current) {
     syncPanel();
@@ -9162,6 +9610,10 @@ function bindEvents() {
       if (e.key === 'Escape') closeModal();
       return;
     }
+    if (els.tour && !els.tour.hidden) {
+      if (e.key === 'Escape') { e.preventDefault(); endTour({ done: false }); }
+      return;
+    }
     if (qlOpen()) { quickLookKey(e); return; }
     if (e.target instanceof Element && e.target.closest('input, textarea, select, .slider')) return;
     if (e.ctrlKey || e.metaKey) {
@@ -9226,6 +9678,7 @@ function bindEvents() {
         if (state.wbPick) setWBPick(false);
         else if (state.cropMode) setCrop(false);
         else if (state.compare) setCompare(false);
+        else if (isCoachOpen()) closeCoach();
         else location.hash = '#/cull';
       } else if (e.key === 'ArrowRight') { e.preventDefault(); stepPhoto(1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); stepPhoto(-1); }
@@ -9354,6 +9807,7 @@ function viewerKey(e, list) {
 /* ---------------------------------------------------------------- routing */
 function route() {
   const hash = location.hash || '#/home';
+  if (!hash.startsWith('#/edit')) onLeaveEdit();
   if (!$('#pv-modal')?.hidden && !hash.startsWith('#/presets')) closePresetPreview();
   if (hash.startsWith('#/home')) {
     els.viewer.hidden = true;
@@ -10067,7 +10521,7 @@ function showPresetsView() {
 }
 
 /* ------------------------------------------------------------- settings */
-const SET_SECTIONS = ['appearance', 'workspace', 'import', 'export', 'shortcuts', 'storage', 'account'];
+const SET_SECTIONS = ['appearance', 'workspace', 'colour', 'guidance', 'import', 'export', 'shortcuts', 'storage', 'diagnostics', 'account'];
 let settingsSection = 'appearance';
 
 function openSettings(section) {
@@ -10102,6 +10556,271 @@ function settingsBack() {
   if (history.length > 1) history.back();
   else goHome();
 }
+
+function profileCounts() {
+  let legacy = 0, studio = 0, unedited = 0;
+  const base = developSignature(DEFAULTS);
+  for (const p of photos) {
+    const e = edits[p.id];
+    if (!e || developSignature(e) === base) { unedited += 1; continue; }
+    if (profileFor(e) === PROFILE_STUDIO) studio += 1; else legacy += 1;
+  }
+  return { legacy, studio, unedited, total: photos.length };
+}
+
+/* Explicit migration only: called from the Colour settings buttons (or the
+   exposed diagnostics hook), never from import, load or sync paths. */
+function migrateProfiles(to) {
+  const target = normalizeProfile(to);
+  const base = developSignature(DEFAULTS);
+  let moved = 0;
+  for (const p of photos) {
+    const e = edits[p.id];
+    if (!e || profileFor(e) === target || developSignature(e) === base) continue;
+    e.profile = target;
+    moved += 1;
+  }
+  if (moved) {
+    saveStore();
+    if (state.current && state.view === 'edit') { syncPanel(); scheduleRender(); }
+    if (state.view === 'library') renderLibrary();
+  }
+  return moved;
+}
+
+function colourPaneHTML(back) {
+  const c = profileCounts();
+  const def = profileDefaultPref();
+  return `<div class="set-group" id="colour-pane">
+      <h4>${esc(t('settings.colour'))}</h4>
+      <p class="set-lead">${esc(t('colour.lead'))}</p>
+      <div class="set-row">
+        <span class="set-lbl"><b>${esc(t('colour.defaultLabel'))}</b><span>${esc(t('colour.defaultHint'))}</span></span>
+        <span class="set-inline"><span class="set-seg" id="set-profile-default" role="group" aria-label="${esc(t('colour.defaultLabel'))}">
+          <button type="button" class="seg-btn${def === PROFILE_LEGACY ? ' on' : ''}" data-profile-default="v58" aria-pressed="${def === PROFILE_LEGACY}">${esc(t('colour.legacy'))}</button>
+          <button type="button" class="seg-btn${def === PROFILE_STUDIO ? ' on' : ''}" data-profile-default="v59" aria-pressed="${def === PROFILE_STUDIO}">${esc(t('colour.studio'))}</button>
+        </span></span>
+      </div>
+      <div class="set-note"><span>${esc(t('colour.counts', { legacy: c.legacy, studio: c.studio, unedited: c.unedited }))}</span></div>
+      <div class="set-actions">
+        <button class="tbtn" id="set-profile-migrate"${c.legacy ? '' : ' disabled'}>${esc(t('colour.migrate', { n: c.legacy }))}</button>
+        <button class="tbtn" id="set-profile-revert"${c.studio ? '' : ' disabled'}>${esc(t('colour.revert', { n: c.studio }))}</button>
+      </div>
+      <p class="mnote">${esc(t('colour.explicit'))}</p>
+    </div>
+    ${back}`;
+}
+
+function bindColourPane(pane) {
+  for (const b of pane.querySelectorAll('[data-profile-default]')) {
+    b.addEventListener('click', () => {
+      if (profileDefaultPref() === b.dataset.profileDefault) return;
+      setProfileDefaultPref(b.dataset.profileDefault);
+      renderSettingsPane();
+    });
+  }
+  pane.querySelector('#set-profile-migrate')?.addEventListener('click', () => {
+    const n = migrateProfiles(PROFILE_STUDIO);
+    toast(t('colour.migrated', { n }));
+    renderSettingsPane();
+  });
+  pane.querySelector('#set-profile-revert')?.addEventListener('click', () => {
+    const n = migrateProfiles(PROFILE_LEGACY);
+    toast(t('colour.reverted', { n }));
+    renderSettingsPane();
+  });
+}
+
+function diagPaneHTML(back) {
+  const last = window.__joyDiag?.last;
+  return `<div class="set-group" id="diag-pane">
+      <h4>${esc(t('settings.diagnostics'))}</h4>
+      <p class="set-lead">${esc(t('diag.lead'))}</p>
+      <div class="set-note"><span>${esc(t('diag.rawNote'))}</span></div>
+      <div class="set-actions">
+        <button class="tbtn primary" id="diag-run">${esc(t('diag.run'))}</button>
+        <button class="tbtn" id="diag-json"${last ? '' : ' disabled'}>${esc(t('diag.json'))}</button>
+        <button class="tbtn" id="diag-png"${last ? '' : ' disabled'}>${esc(t('diag.png'))}</button>
+      </div>
+      <pre class="diag-out" id="diag-out">${esc(last ? rawdiag.summaryLines(last).join('\n') : t('diag.idle'))}</pre>
+      <p class="mnote">${esc(t('diag.localOnly'))}</p>
+    </div>
+    ${back}`;
+}
+
+function bindDiagPane(pane) {
+  const out = pane.querySelector('#diag-out');
+  const jsonBtn = pane.querySelector('#diag-json');
+  const pngBtn = pane.querySelector('#diag-png');
+  const runBtn = pane.querySelector('#diag-run');
+  const sync = () => {
+    const rep = window.__joyDiag?.last;
+    if (rep && out) out.textContent = rawdiag.summaryLines(rep).join('\n');
+    if (jsonBtn) jsonBtn.disabled = !rep;
+    if (pngBtn) pngBtn.disabled = !rep;
+  };
+  sync();
+  runBtn?.addEventListener('click', async () => {
+    runBtn.disabled = true;
+    if (out) out.textContent = t('diag.running');
+    try {
+      await window.__joyDiag.run();
+      window.__joyDiag.lastError = null;
+    } catch (err) {
+      console.warn('Diagnostics failed', err);
+      window.__joyDiag.lastError = { message: err?.message || String(err) };
+      if (out) out.textContent = t('diag.failed', { msg: err?.message || err });
+    }
+    runBtn.disabled = false;
+    sync();
+  });
+  jsonBtn?.addEventListener('click', () => {
+    const rep = window.__joyDiag?.last;
+    if (!rep) return;
+    downloadBlob(new Blob([rawdiag.reportJSON(rep)], { type: 'application/json' }), 'joy-diagnostics.json');
+    toast(t('diag.savedJson'));
+  });
+  pngBtn?.addEventListener('click', () => {
+    const rep = window.__joyDiag?.last;
+    if (!rep) return;
+    const c = document.createElement('canvas');
+    c.width = 1280;
+    c.height = 920;
+    rawdiag.drawDiagSheet(c.getContext('2d'), rep);
+    c.toBlob((blob) => {
+      if (!blob) return;
+      downloadBlob(blob, 'joy-diagnostics.png');
+      toast(t('diag.savedPng'));
+    }, 'image/png');
+  });
+}
+
+/* Local-only diagnostic run: measures the real renderer on a downscaled copy
+   of the current photo plus a synthetic tone strip. Nothing leaves the tab. */
+async function collectDiagnostics() {
+  const rawPhotos = photos.filter(isRawPhoto);
+  const rep = rawdiag.buildReport({
+    environment: {
+      renderer: rendererMode,
+      webgl2: webgl2Available(),
+      profileDefault: profileDefaultPref(),
+      profileCounts: profileCounts(),
+      photoCount: photos.length,
+    },
+    raw: rawdiag.rawCapability({
+      rawCount: rawPhotos.length,
+      embeddedCount: rawPhotos.filter((x) => (x.previewFrom || (x.raw ? 'embedded' : 'file')) === 'embedded' && !x.failed).length,
+      failedCount: rawPhotos.filter((x) => x.failed).length,
+    }),
+  });
+  const p = (state.current && photoById(state.current)) || photos.find((x) => !x.failed) || null;
+  if (!p) {
+    rep.note = 'no-photo';
+    return rep;
+  }
+  const { edit, base } = await photoBase(p);
+  const scale = Math.min(1, 512 / Math.max(base.width, base.height));
+  const w = Math.max(2, Math.round((base.width * scale) / 2) * 2);
+  const h = Math.max(2, Math.round((base.height * scale) / 2) * 2);
+  const framed = makeFramed(base, w, h);
+  const gl = toGL(edit, p);
+  const read2d = (src, cw, ch) => {
+    const c = document.createElement('canvas');
+    c.width = cw;
+    c.height = ch;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(src, 0, 0, cw, ch);
+    src.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+    return g.getImageData(0, 0, cw, ch);
+  };
+  const beforeC = renderToCompat(framed, gl, w, h, true);
+  const afterC = renderToCompat(framed, gl, w, h);
+  const bd = read2d(beforeC, w, h);
+  const ad = read2d(afterC, w, h);
+  rep.photo = {
+    title: p.title || p.name || p.id,
+    width: base.width,
+    height: base.height,
+    raw: isRawPhoto(p),
+    previewFrom: p.previewFrom || (p.raw ? 'embedded' : 'file'),
+    profile: profileFor(edit),
+    sampledW: w,
+    sampledH: h,
+  };
+  rep.histogram = {
+    before: rawdiag.histogramFromRgba(bd.data, w, h),
+    after: rawdiag.histogramFromRgba(ad.data, w, h),
+  };
+  rep.patches = rawdiag.patchDrift(bd.data, ad.data);
+  const cpuC = Renderer2D.renderTo(framed, gl, w, h, false);
+  const cd = cpuC.getContext('2d').getImageData(0, 0, w, h);
+  let gpu = null;
+  if (webgl2Available()) {
+    try {
+      gpu = Renderer.renderTo(framed, gl, w, h, false);
+    } catch (err) {
+      console.warn('Diagnostics GPU path unavailable', err);
+      gpu = null;
+    }
+  }
+  if (gpu) {
+    const copy = document.createElement('canvas');
+    copy.width = w;
+    copy.height = h;
+    const cg = copy.getContext('2d', { willReadFrequently: true });
+    cg.drawImage(gpu, 0, 0, w, h);
+    gpu.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+    const gd = cg.getImageData(0, 0, w, h);
+    rep.parity = { ...rawdiag.previewExportDelta(gd.data, cd.data), paths: 'webgl2-vs-cpu' };
+  } else {
+    rep.parity = { ...rawdiag.previewExportDelta(ad.data, cd.data), paths: 'cpu-fallback' };
+  }
+  const pointCount = 13;
+  const sw = 8;
+  const strip = document.createElement('canvas');
+  strip.width = pointCount * sw;
+  strip.height = sw;
+  const sctx = strip.getContext('2d', { willReadFrequently: true });
+  for (let i = 0; i < pointCount; i += 1) {
+    const v = Math.round((i * 255) / (pointCount - 1));
+    sctx.fillStyle = `rgb(${v},${v},${v})`;
+    sctx.fillRect(i * sw, 0, sw, sw);
+  }
+  const toneC = renderToCompat(strip, gl, strip.width, strip.height);
+  const td = read2d(toneC, strip.width, strip.height).data;
+  const points = [];
+  for (let i = 0; i < pointCount; i += 1) {
+    const o = (Math.floor(sw / 2) * strip.width + i * sw + Math.floor(sw / 2)) * 4;
+    points.push({
+      in: Math.round((i * 255) / (pointCount - 1)),
+      outRgb: [td[o], td[o + 1], td[o + 2]],
+      outLuma: Math.round(rawdiag.lumaOf(td[o], td[o + 1], td[o + 2]) * 100) / 100,
+    });
+  }
+  rep.tone = { profile: profileFor(edit), ...rawdiag.curveStats(points), points };
+  return rep;
+}
+
+window.__joyProfile = {
+  version: 59,
+  defaultPref: profileDefaultPref,
+  setDefaultPref: (v) => { setProfileDefaultPref(v); renderSettingsPane(); },
+  counts: profileCounts,
+  migrate: migrateProfiles,
+  profiles: [PROFILE_LEGACY, PROFILE_STUDIO],
+};
+window.__joyDiag = {
+  version: 59,
+  run: async () => {
+    const r = await collectDiagnostics();
+    window.__joyDiag.last = r;
+    return r;
+  },
+  last: null,
+  lastError: null,
+  rawCapability: rawdiag.rawCapability,
+  drawSheet: rawdiag.drawDiagSheet,
+};
 
 function renderSettingsPane() {
   const ws = wsNameStored();
@@ -10149,6 +10868,9 @@ function renderSettingsPane() {
         </div>
       </div>
       ${back}`,
+    guidance: guidancePaneHTML(back),
+    colour: colourPaneHTML(back),
+    diagnostics: diagPaneHTML(back),
     import: `
       <div class="set-group">
         <h4>${esc(t('settings.import'))}</h4>
@@ -10223,6 +10945,9 @@ function bindSettingsPane() {
   });
   scoped('set-open-keys')?.addEventListener('click', openHelp);
   scoped('set-cache')?.addEventListener('click', openCacheDialog);
+  bindGuidancePane(pane, { rerender: () => renderSettingsPane() });
+  bindColourPane(pane);
+  bindDiagPane(pane);
   bindAccount(pane);
 }
 
@@ -10480,7 +11205,7 @@ function bindAccount(pane) {
 }
 
 /* ----------------------------------------------------------- onboarding */
-const obState = { step: 'welcome' };
+const obState = { step: 'welcome', level: null };
 
 function onboardDone() {
   try { return JSON.parse(localStorage.getItem(OB_KEY) || 'null')?.done === true; } catch { return false; }
@@ -10490,27 +11215,340 @@ function markOnboard() {
   try { localStorage.setItem(OB_KEY, JSON.stringify({ done: true, at: Date.now() })); } catch { /* ignore */ }
 }
 
+function obOrder() {
+  const lv = obState.level || adaptive.getExperience().level;
+  return lv === 'professional' ? ['level', 'name', 'theme'] : ['level', 'name', 'theme', 'flow'];
+}
+
+function syncObLevels() {
+  const cur = obState.level || adaptive.getExperience().level;
+  for (const c of els.onboard.querySelectorAll('[data-level-choice]')) {
+    const on = c.dataset.levelChoice === cur;
+    c.classList.toggle('on', on);
+    c.setAttribute('aria-pressed', String(on));
+  }
+}
+
 function obStep(name) {
   obState.step = name;
+  if (name === 'level' && !obState.level) obState.level = adaptive.getExperience().level;
+  const order = obOrder();
   for (const s of els.onboard.querySelectorAll('.ob-step')) s.hidden = s.dataset.step !== name;
+  const idx = Math.max(0, order.indexOf(name));
   for (const k of els.onboard.querySelectorAll('[data-ob-stepnum]')) {
-    k.textContent = t('ob.step', { n: k.dataset.obStepnum });
+    k.textContent = t('ob.stepOf', { n: idx + 1, total: order.length });
   }
+  syncObLevels();
   if (name === 'name' && els.obName && !els.obName.value) els.obName.value = wsNameStored();
   if (name === 'theme') applyTheme(currentTheme(), { persist: false });
 }
 
 function openOnboarding(step = 'welcome') {
   if (!els.onboard) return;
+  obState.level = null;
   els.onboard.hidden = false;
   obStep(step);
-  setTimeout(() => (step === 'welcome' ? els.obStart : els.obName)?.focus?.(), 60);
+  setTimeout(() => {
+    const focusEl = step === 'welcome' ? els.obStart
+      : step === 'level' ? (els.onboard.querySelector('.level-card.on') || els.obLevelNext)
+        : els.obName;
+    focusEl?.focus?.();
+  }, 60);
 }
 
-function finishOnboarding({ go = true } = {}) {
+function finishOnboarding({ go = true, tour: withTour = true } = {}) {
   els.onboard.hidden = true;
   markOnboard();
-  if (go) goHome();
+  const x = adaptive.getExperience();
+  if (go) {
+    goHome();
+    if (withTour && x.level === 'learner' && x.chosen && !x.tourDone) startTour();
+  }
+}
+
+/* ---------------------------------------------------------- guided tour */
+const TOUR_STEPS = [
+  { sel: '[data-tab="library"]', title: 'tour.s1.title', body: 'tour.s1.body' },
+  { sel: '[data-tab="cull"]', title: 'tour.s2.title', body: 'tour.s2.body' },
+  { sel: '[data-tab="edit"]', title: 'tour.s3.title', body: 'tour.s3.body' },
+  { sel: '#btn-settings', title: 'tour.s4.title', body: 'tour.s4.body' },
+];
+const tour = { open: false, i: 0 };
+
+function startTour() {
+  if (!els.tour) return;
+  tour.open = true;
+  tour.i = 0;
+  els.tour.hidden = false;
+  showTourStep(0);
+}
+
+function showTourStep(i) {
+  if (!els.tour || !tour.open) return;
+  tour.i = clamp(i, 0, TOUR_STEPS.length - 1);
+  const step = TOUR_STEPS[tour.i];
+  const target = document.querySelector(step.sel);
+  const rect = target ? target.getBoundingClientRect() : null;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const visible = !!rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < vh;
+  const spot = els.tourSpot;
+  const card = els.tourCard;
+  const cw = Math.min(320, vw - 24);
+  if (visible) {
+    const pad = 5;
+    const x = Math.max(4, rect.left - pad);
+    const y = Math.max(4, rect.top - pad);
+    const w = Math.min(vw - x - 4, rect.width + pad * 2);
+    const h = rect.height + pad * 2;
+    spot.style.left = `${x}px`;
+    spot.style.top = `${y}px`;
+    spot.style.width = `${w}px`;
+    spot.style.height = `${h}px`;
+    spot.style.opacity = '1';
+    const ch = card.offsetHeight || 190;
+    let cx = rect.right + 18;
+    if (cx + cw > vw - 12) cx = Math.max(12, vw - cw - 12);
+    let cy = rect.top - 8;
+    if (cy + ch > vh - 12) cy = Math.max(12, vh - ch - 12);
+    card.style.left = `${cx}px`;
+    card.style.top = `${cy}px`;
+  } else {
+    spot.style.opacity = '0';
+    const ch = card.offsetHeight || 190;
+    card.style.left = `${Math.round((vw - cw) / 2)}px`;
+    card.style.top = `${Math.round((vh - ch) / 2)}px`;
+  }
+  els.tourKicker.textContent = t('tour.kicker', { n: tour.i + 1, total: TOUR_STEPS.length });
+  els.tourTitle.textContent = t(step.title);
+  els.tourBody.textContent = t(step.body);
+  els.tourSkip.textContent = t('tour.skip');
+  els.tourBack.hidden = tour.i === 0;
+  els.tourBack.textContent = t('tour.back');
+  els.tourNext.textContent = tour.i >= TOUR_STEPS.length - 1 ? t('tour.done') : t('tour.next');
+}
+
+function endTour({ done = true } = {}) {
+  if (!els.tour) return;
+  tour.open = false;
+  els.tour.hidden = true;
+  adaptive.completeTour();
+  if (done) toast(t('tour.finished'), 2200);
+}
+
+/* ------------------------------------------------- adaptive guidance + coach bridge */
+const COACH_FRAME_MAX = 320;
+
+function renderGuidanceStrip() {
+  const el = els.guidanceStrip;
+  if (!el) return;
+  const g = adaptive.guidance();
+  const x = adaptive.getExperience();
+  const counts = getCoachCounts();
+  const nudge = adaptive.nudgeFor({ total: counts.total, issue: counts.issues });
+  const parts = [];
+  if (x.learning) {
+    parts.push(`<div class="gs-item is-learn"><span class="gs-ic" aria-hidden="true">◈</span><p><b>${esc(t('guidance.learnPill'))}</b></p></div>`);
+  }
+  for (const tip of g.tips) {
+    parts.push(`<div class="gs-item" data-gs-tip="${esc(tip.id)}"><span class="gs-ic" aria-hidden="true">✦</span><p>${esc(t(tip.key))}</p><button type="button" class="gs-x" data-gs-dismiss="${esc(tip.id)}" aria-label="${esc(t('guidance.dismissTip'))}">×</button></div>`);
+  }
+  if (nudge) {
+    parts.push(`<div class="gs-item is-nudge gs-nudge"><span class="gs-ic" aria-hidden="true">✦</span><p>${esc(t(nudge.key, nudge.vars))}</p><button type="button" class="gs-btn" data-gs-open-coach>${esc(t('guidance.openCoach'))}</button><button type="button" class="gs-x" data-gs-dismiss-nudge aria-label="${esc(t('guidance.dismissTip'))}">×</button></div>`);
+  }
+  if (!parts.length) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = parts.join('');
+}
+
+const coachBridge = {
+  getPhoto: (id) => photoById(id),
+  getEdit: (id) => ensureEdit(id),
+  getEditSnapshot: (id) => cloneEdit(ensureEdit(id || state.current)),
+  async renderFrame(id) {
+    const p = photoById(id);
+    if (!p) throw new Error('photo not found');
+    const img = await loadImage(p.preview);
+    const ed = normalizeEdit(ensureEdit(id));
+    const base = cropSource(orientedSource(img, orientationOf(ed)), normCrop(ed.crop));
+    const bw = base.width || img.width;
+    const bh = base.height || img.height;
+    const scale = Math.min(1, COACH_FRAME_MAX / Math.max(bw, bh));
+    const w = Math.max(24, Math.round(bw * scale));
+    const h = Math.max(24, Math.round(bh * scale));
+    const rendered = renderToCompat(base, toGL(ed, p), w, h);
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(rendered, 0, 0, w, h);
+    const im = ctx.getImageData(0, 0, w, h);
+    try { rendered.width = 0; rendered.height = 0; } catch { /* ignore */ }
+    return { width: w, height: h, data: im.data.buffer, jpeg: (q = 0.72) => out.toDataURL('image/jpeg', q) };
+  },
+  applyFields(photoId, fields) {
+    if (!photoId || photoId !== state.current || !fields) return [];
+    const ed = ensureEdit(photoId);
+    const before = cloneEdit(ed);
+    mergeCoachFields(ed, fields);
+    if ('temp' in fields || 'tint' in fields) ed.wbMode = 'custom';
+    clampEdit(ed);
+    const out = [];
+    if (fields.crop) {
+      const c = normCrop(ed.crop);
+      ed.crop = { ...c };
+      out.push({ key: 'crop', from: before.crop, to: { ...c } });
+    }
+    for (const k of Object.keys(fields)) {
+      if (k === 'crop' || typeof fields[k] !== 'number') continue;
+      const from = Number(before[k]) || 0;
+      const to = Number(ed[k]) || 0;
+      if (Math.abs(to - from) > 1e-9) out.push({ key: k, from, to });
+    }
+    if (!out.length) {
+      applyEdit(ed, before);
+      return [];
+    }
+    state.preview = null;
+    rendererImage = null;
+    croppedCache = { key: '', src: null };
+    syncPanel();
+    scheduleRender();
+    saveSoon();
+    flushHistory();
+    commitHistory(photoId, 'hist.coach', before);
+    updateMeta(photoById(photoId));
+    return out;
+  },
+  undo: (id) => undoEdit(id || state.current),
+  toast: (msg, ms, action) => toast(msg, ms, action),
+  openModal: (html) => openModal(html),
+  closeModal: () => closeModal(),
+  onCounts: () => renderGuidanceStrip(),
+};
+
+const consistencyBridge = {
+  getPhoto: (id) => photoById(id),
+  getEdit: (id) => ensureEdit(id),
+  getEditSnapshot: (id) => cloneEdit(ensureEdit(id || state.current)),
+  async _prep(id, fields) {
+    const p = photoById(id);
+    if (!p) throw new Error('photo not found');
+    const img = await loadImage(p.preview);
+    const ed = normalizeEdit(ensureEdit(id));
+    const base = cropSource(orientedSource(img, orientationOf(ed)), normCrop(ed.crop));
+    let params;
+    if (!fields || !Object.keys(fields).length) {
+      params = toGL(ed, p);
+    } else {
+      const tmp = cloneEdit(ed);
+      mergeConsistencyFields(tmp, fields);
+      clampEdit(tmp);
+      params = toGL(tmp, p);
+    }
+    return { img, base, params };
+  },
+  async renderFrame(id, fields = null, maxDim = 256) {
+    const { img, base, params } = await this._prep(id, fields);
+    const bw = base.width || img.width;
+    const bh = base.height || img.height;
+    const scale = Math.min(1, maxDim / Math.max(bw, bh));
+    const w = Math.max(24, Math.round(bw * scale));
+    const h = Math.max(24, Math.round(bh * scale));
+    const rendered = renderToCompat(base, params, w, h);
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(rendered, 0, 0, w, h);
+    const im = ctx.getImageData(0, 0, w, h);
+    try { rendered.width = 0; rendered.height = 0; } catch { /* ignore */ }
+    return { width: w, height: h, data: im.data.buffer, jpeg: (q = 0.72) => out.toDataURL('image/jpeg', q) };
+  },
+  async renderPreview(id, fields, w, h) {
+    const { base, params } = await this._prep(id, fields);
+    const rendered = renderToCompat(base, params, w, h);
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    out.getContext('2d').drawImage(rendered, 0, 0, w, h);
+    try { rendered.width = 0; rendered.height = 0; } catch { /* ignore */ }
+    return out;
+  },
+  _refresh(ids) {
+    if (!ids.length) return;
+    if (ids.includes(state.current)) {
+      state.preview = null;
+      rendererImage = null;
+      croppedCache = { key: '', src: null };
+      syncPanel();
+      scheduleRender();
+      updateMeta(photoById(state.current));
+    }
+    if (state.view === 'library') renderLibrary();
+    try { renderGuidanceStrip(); } catch { /* optional */ }
+  },
+  applyBatch(entries) {
+    const applied = [];
+    for (const entry of entries || []) {
+      if (!entry || !entry.id || !entry.fields) continue;
+      const p = photoById(entry.id);
+      if (!p) continue;
+      const ed = ensureEdit(entry.id);
+      const before = cloneEdit(ed);
+      const changes = mergeConsistencyFields(ed, entry.fields);
+      if (!changes.length) continue;
+      clampEdit(ed);
+      applied.push({ id: entry.id, before, changes });
+    }
+    if (!applied.length) return [];
+    flushHistory();
+    for (const a of applied) commitHistory(a.id, 'hist.consistency', a.before);
+    saveSoon();
+    this._refresh(applied.map((a) => a.id));
+    return applied;
+  },
+  undoBatch(batch) {
+    const done = [];
+    if (!Array.isArray(batch)) return done;
+    flushHistory();
+    for (const a of batch) {
+      const ed = edits[a?.id];
+      if (!ed || !a.before) continue;
+      applyEdit(ed, a.before);
+      commitHistory(a.id, 'hist.consistencyUndo', null);
+      done.push(a.id);
+    }
+    if (done.length) {
+      saveSoon();
+      this._refresh(done);
+    }
+    return done;
+  },
+  toast: (msg, ms, action) => toast(msg, ms, action),
+  openModal: (html) => openModal(html),
+  closeModal: () => closeModal(),
+};
+
+function libConsistencyIds() {
+  return [...lib.sel].filter((k) => k.startsWith('p:')).map((k) => k.slice(2));
+}
+function cullConsistencyIds() {
+  if (cull.pin.length >= 2) return cull.pin.slice();
+  const picks = picksFor().map((p) => p.id);
+  if (picks.length >= 2) return picks;
+  return currentList().map((p) => p.id);
+}
+function stripConsistencyIds() {
+  const ids = [];
+  if (state.current) ids.push(state.current);
+  for (const id of state.devSel) if (!ids.includes(id)) ids.push(id);
+  return ids;
+}
+function openConsistencyFrom(origin) {
+  if (origin === 'library') openConsistency(libConsistencyIds(), { origin });
+  else if (origin === 'cull') openConsistency(cullConsistencyIds(), { origin });
+  else openConsistency(stripConsistencyIds(), { origin });
 }
 
 function bindShell() {
@@ -10607,9 +11645,20 @@ function bindShell() {
     }
   });
 
-  els.obStart?.addEventListener('click', () => obStep('name'));
-  els.obExplore?.addEventListener('click', () => finishOnboarding());
-  els.obClose?.addEventListener('click', () => finishOnboarding());
+  els.obStart?.addEventListener('click', () => obStep('level'));
+  els.obExplore?.addEventListener('click', () => finishOnboarding({ tour: false }));
+  els.obClose?.addEventListener('click', () => finishOnboarding({ tour: false }));
+  els.obLevels?.addEventListener('click', (e) => {
+    const c = e.target.closest('[data-level-choice]');
+    if (!c) return;
+    obState.level = c.dataset.levelChoice;
+    syncObLevels();
+  });
+  els.obLevelBack?.addEventListener('click', () => obStep('welcome'));
+  els.obLevelNext?.addEventListener('click', () => {
+    adaptive.setLevel(obState.level || adaptive.getExperience().level, { chosen: true });
+    obStep('name');
+  });
   els.obNameSkip?.addEventListener('click', () => obStep('theme'));
   els.obNameNext?.addEventListener('click', () => {
     setWsName(els.obName.value, { persist: true });
@@ -10622,10 +11671,33 @@ function bindShell() {
     }
   });
   els.obThemeBack?.addEventListener('click', () => obStep('name'));
-  els.obThemeNext?.addEventListener('click', () => obStep('flow'));
+  els.obThemeNext?.addEventListener('click', () => {
+    const lv = obState.level || adaptive.getExperience().level;
+    if (lv === 'professional') finishOnboarding();
+    else obStep('flow');
+  });
   els.obFlowBack?.addEventListener('click', () => obStep('theme'));
   els.obFlowDone?.addEventListener('click', () => finishOnboarding());
   bindThemeChoices(els.onboard);
+
+  els.tourNext?.addEventListener('click', () => {
+    if (tour.i >= TOUR_STEPS.length - 1) endTour();
+    else showTourStep(tour.i + 1);
+  });
+  els.tourBack?.addEventListener('click', () => showTourStep(tour.i - 1));
+  els.tourSkip?.addEventListener('click', () => endTour({ done: false }));
+  window.addEventListener('resize', () => { if (tour.open) showTourStep(tour.i); });
+
+  els.guidanceStrip?.addEventListener('click', (e) => {
+    const d = e.target.closest('[data-gs-dismiss]');
+    if (d) { adaptive.dismissHint(d.dataset.gsDismiss); renderGuidanceStrip(); return; }
+    if (e.target.closest('[data-gs-dismiss-nudge]')) { adaptive.dismissNudge(); renderGuidanceStrip(); return; }
+    if (e.target.closest('[data-gs-open-coach]')) openCoach();
+  });
+
+  $('#lib-sel-consistency')?.addEventListener('click', () => openConsistencyFrom('library'));
+  $('#btn-cull-consistency')?.addEventListener('click', () => openConsistencyFrom('cull'));
+  $('#btn-strip-consistency')?.addEventListener('click', () => openConsistencyFrom('filmstrip'));
 }
 
 /* ------------------------------------------------------------------- boot */
@@ -10637,6 +11709,22 @@ async function init() {
   setWsName(wsNameStored());
   try { setSidebar(localStorage.getItem(SIDEBAR_KEY) === '1'); } catch { /* ignore */ }
   bindShell();
+  adaptive.initAdaptive();
+  initPhotoCoach(coachBridge);
+  initConsistency(consistencyBridge);
+  adaptive.subscribe(() => {
+    syncAdvToggle();
+    renderGuidanceStrip();
+    if (state.view === 'settings' && settingsSection === 'guidance') renderSettingsPane();
+  });
+  try {
+    window.__joyAdaptive = {
+      snapshot: adaptive.adaptiveSnapshot,
+      guidance: adaptive.guidance,
+      experience: adaptive.getExperience,
+      mastery: adaptive.mastery,
+    };
+  } catch { /* diagnostics only */ }
   // The Library starts empty on every browser profile; only photos the user
   // imports into this browser's IndexedDB are shown.
   try {
