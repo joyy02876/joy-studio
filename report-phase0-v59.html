@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JOY STUDIO — v59 Phase 0 — Technical Assessment &amp; Implementation Plan</title>
+<style>
+:root{--bg:#f6f1ea;--card:#fffdf9;--fg:#231c15;--dim:#6d6153;--line:#e2d7c8;--accent:#8a5a2b;--ok:#2f6b3a;--warn:#8a6412;--bad:#8a2f2f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Georgia,serif}
+main{max-width:1080px;margin:0 auto;padding:34px 20px 70px}
+h1{font-size:30px;margin:0 0 4px;letter-spacing:-.01em}h2{font-size:19px;margin:38px 0 10px;border-bottom:1px solid var(--line);padding-bottom:6px}h3{font-size:15px;margin:18px 0 6px}
+.sub{color:var(--dim);margin:0 0 18px}
+.badges{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 6px}.badge{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:13px}.badge.ok{border-color:#b9d3bd;color:var(--ok)}.badge.warn{border-color:#e8d5a8;color:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card h3{margin:0 0 6px;font-size:13.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--accent)}
+.card p,.card li{font-size:14px}.card ul,.card ol{margin:4px 0 0;padding-left:18px}
+table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:13.5px;margin:8px 0 4px}
+th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{background:#f1e8dc;font-size:12px;text-transform:uppercase;letter-spacing:.05em}tr:last-child td{border-bottom:0}
+.pass{color:var(--ok);font-weight:600}.gap{color:var(--bad);font-weight:600}.mid{color:var(--warn);font-weight:600}
+.note{background:#fbf3e2;border:1px solid #e8d5a8;border-radius:10px;padding:12px 14px;font-size:14px}
+.quote{border-left:3px solid var(--accent);padding:6px 14px;margin:10px 0;color:var(--dim);font-style:italic}
+.toc{columns:2;font-size:14px}.toc a{color:var(--accent)}
+code{background:#efe6d8;border-radius:4px;padding:1px 5px;font-size:12.5px}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0;font-size:13px}
+.flow span{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.flow b{color:var(--accent);font-weight:600}
+.metric{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:10px 0}
+.metric div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.metric b{display:block;font-size:22px;letter-spacing:-.01em}.metric span{font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em}
+.phase{border-left:3px solid var(--accent);padding:2px 0 2px 14px;margin:14px 0}
+.phase h3{margin:0 0 4px;color:var(--fg);text-transform:none;letter-spacing:0;font-size:16px}
+.phase .tag{font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:.06em}
+@media(max-width:640px){.toc{columns:1}}
+</style></head><body><main>
+<h1>JOY STUDIO — Next Development Cycle (v59)</h1>
+<p class="sub">Phase 0 · Technical assessment &amp; proposed implementation plan · 17 Dec 2026 · repository at <code>4939210</code> (v58, live)</p>
+<div class="badges"><span class="badge ok">Read-only audit · no product code changed</span><span class="badge ok">21 test suites + helper · all green at v58</span><span class="badge ok">EN/FR parity 1561 / 1561</span><span class="badge warn">Zero dependencies · no build step</span><span class="badge warn">No real RAW fixture in repo</span></div>
+
+<div class="note" style="margin-top:14px">
+<b>Phase 0 is the gate required by the brief.</b> Nothing in the product was modified. This page records what exists today, what can be reused, what is missing, the honest RAW rendering baseline, the risks to existing behaviour, and the phased plan with tests. Implementation starts only after this plan is accepted.
+</div>
+
+<h2 id="toc">Contents</h2>
+<div class="toc">
+<a href="#glance">1. Repository at a glance</a><br>
+<a href="#map">2. Architecture map &amp; reusable components</a><br>
+<a href="#raw">3. RAW rendering &amp; colour pipeline baseline</a><br>
+<a href="#gaps">4. Feature-by-feature gap analysis</a><br>
+<a href="#risks">5. Risks to existing functionality</a><br>
+<a href="#plan">6. Proposed phased implementation plan</a><br>
+<a href="#ai">7. AI integration &amp; privacy approach</a><br>
+<a href="#report">8. Phase 0 report (brief template)</a>
+</div>
+
+<h2 id="glance">1. Repository at a glance</h2>
+<div class="metric">
+<div><b>10,686</b><span>app.js lines</span></div>
+<div><b>25,770</b><span>total JS / CSS / HTML lines</span></div>
+<div><b>0</b><span>third-party runtime dependencies</span></div>
+<div><b>22</b><span>test files (21 suites + helper)</span></div>
+<div><b>3</b><span>IndexedDB version (joy.library.v1)</span></div>
+<div><b>1,561</b><span>EN/FR i18n keys, parity green</span></div>
+</div>
+<table><thead><tr><th>File</th><th>Lines</th><th>Role</th></tr></thead><tbody>
+<tr><td><code>js/app.js</code></td><td>10,686</td><td>Single application module: state, edit model, history, routing, Library, Cull, Develop, presets, export, video, onboarding, settings</td></tr>
+<tr><td><code>js/gl.js</code></td><td>1,197</td><td>WebGL2 single-pass renderer (GLSL ES 3.0) + matching CPU <code>Renderer2D</code> fallback</td></tr>
+<tr><td><code>js/smartsort.js</code> / <code>smartsort-engine.js</code></td><td>2,707 / 450</td><td>v58 Smart Sort: import, approval, FSA transactions, rollback; local CV engine</td></tr>
+<tr><td><code>js/i18n.js</code></td><td>3,250</td><td>EN + FR dictionaries, 1,561 keys</td></tr>
+<tr><td><code>js/library.js</code></td><td>661</td><td>IndexedDB, import + EXIF scan, embedded RAW preview extraction, FSA helpers, pairing helpers</td></tr>
+<tr><td><code>index.html</code></td><td>583</td><td>Shell: views, Develop panel, filmstrip, onboarding overlay, settings panes</td></tr>
+<tr><td><code>js/xmp.js</code> / <code>account.js</code> / <code>sliders.js</code> / <code>wheels.js</code></td><td>398 / 406 / 157 / 141</td><td>XMP preset import/export, optional Supabase account, custom slider &amp; colour-wheel controls</td></tr>
+<tr><td><code>css/*.css</code></td><td>5,134</td><td>style, redesign, smartsort — 3 appearances × light/dark</td></tr>
+</tbody></table>
+<p class="sub">Absent today: Web Workers (none), WebGPU (none), service worker, any bundler or package manager, any third-party library. Everything ships as static ES modules on GitHub Pages.</p>
+
+<h2 id="map">2. Architecture map &amp; reusable components</h2>
+<table><thead><tr><th>Concern</th><th>Where it lives today</th><th>Reuse for v59</th></tr></thead><tbody>
+<tr><td>Routing &amp; shell</td><td><code>index.html</code> views + hash router <code>#/library #/cull #/edit #/presets #/settings/&lt;section&gt;</code> (app.js ~9354)</td><td><b>Reuse as-is.</b> New surfaces attach inside existing views/panels; no new routes strictly needed</td></tr>
+<tr><td>Edit model</td><td><code>newEdit()</code> app.js:188 (~90 fields: light, colour, HSL, grading, curves, detail, optics, FX, crop, orientation), <code>clampEdit</code>, <code>normalizeEdit</code></td><td><b>Reuse.</b> Every coach suggestion and session correction must be expressed as these real fields</td></tr>
+<tr><td>History / undo</td><td><code>commitHistory</code> :629, <code>applyHistEntry</code>, <code>undoEdit</code> :671, <code>redoEdit</code> :682, per-photo history in <code>joy.hist.v1</code></td><td><b>Reuse.</b> Apply/reject/undo go through the existing history stack → non-destructive and reversible for free</td></tr>
+<tr><td>Render engine</td><td><code>js/gl.js</code> single-pass WebGL2 shader; <code>Renderer2D</code> CPU twin; <code>toGL(edit, photo)</code> app.js:1084; <code>renderToCompat(img, params, w, h, bypass)</code> :1301</td><td><b>Reuse.</b> Preview <em>and</em> JPEG export <em>and</em> before/after video all pass through this one function — preview/export consistency is structural</td></tr>
+<tr><td>RAW import</td><td><code>RAW_EXT</code> library.js:8; <code>embeddedPreview()</code> :313 scans JPEG candidates inside the container; <code>importFile()</code> :486 stores <code>preview</code> blob + keeps original raw blob</td><td><b>Extend, don't replace.</b> A real decoder must slot behind the same record shape (<code>preview</code>, <code>raw</code>, <code>previewFrom</code>)</td></tr>
+<tr><td>Library store</td><td>IndexedDB <code>joy.library.v1</code> v3: photos, folders, thumbs + 6 Smart Sort stores; photos store preview/thumb blobs + original file</td><td><b>Reuse.</b> Any new store is additive in a v4 upgrade</td></tr>
+<tr><td>Develop panel</td><td>Controls rendered from <code>SLIDERS</code> app.js:251; <code>sliders.js</code>, <code>wheels.js</code>; WB-from-neutral solver ~6785</td><td><b>Reuse.</b> Coach panel is a sibling panel opened from Develop; suggestion "Apply" writes the mapped fields</td></tr>
+<tr><td>Presets &amp; XMP</td><td><code>joy.presets.v1</code>; <code>xmp.js</code> <code>parsePresetXmp</code> / <code>buildPresetXmp</code>; naming convention <code>JOY_…</code></td><td><b>Reuse.</b> Session corrections can be saved as normal presets/recipes; XMP round-trip tests must stay green</td></tr>
+<tr><td>Before / After video</td><td>app.js:7549–8101: <code>encodeBeforeAfterVideo</code>, WebCodecs <code>VideoEncoder</code>, hand-written <code>muxWebm</code> + <code>muxMp4</code>, modal <code>openVideoExport</code>. Already supports h/v wipe, 16:9/9:16/4:5/1:1/orig, MP4/WebM, duration, uploaded watermark, preset label, progress, cancel</td><td><b>Extend in place.</b> Add split, fade, speed, resolution choice, JOY wordmark, live preview, edited-group entry — keep the proven muxers and real <code>renderToCompat</code> frames</td></tr>
+<tr><td>Onboarding</td><td><code>#onboard</code> overlay, 3 steps (welcome → name → theme → flow), key <code>joy.onboard.v1</code>, <code>openOnboarding()</code> :10503, replay in Settings › Workspace</td><td><b>Extend.</b> Insert an experience-level step for new users only; existing users are never re-onboarded</td></tr>
+<tr><td>Settings</td><td><code>SET_SECTIONS</code> = appearance, workspace, import, export, shortcuts, storage, account; <code>renderSettingsPane</code> :10106, <code>bindSettingsPane</code> :10192</td><td><b>Extend.</b> Add a "Guidance" (experience level, Learning Mode, Coach) section and Coach/remote-service options in a dedicated area</td></tr>
+<tr><td>Smart Sort module</td><td><code>js/smartsort.js</code> (own CSS, own IDB stores, bridge functions in app.js :8526–9353), local CV engine + optional remote vision with sessionStorage-only key</td><td><b>Reuse patterns.</b> Consent modal, sessionStorage key handling, honest failure reporting, isolated module + test suite</td></tr>
+<tr><td>Optional cloud</td><td><code>account.js</code> (Supabase, opt-in). Not required by any local feature</td><td>Out of scope for v59; AI features must not depend on it</td></tr>
+<tr><td>Tests</td><td>21 headless-Chrome CDP suites + <code>mock-supabase.mjs</code>; <code>tests/i18n-parity.mjs</code>; introduced-mock FSA pattern in <code>smart-sort.mjs</code></td><td><b>Reuse harness.</b> Every new module gets its own suite; all 21 suites re-run each phase</td></tr>
+</tbody></table>
+
+<h2 id="raw">3. RAW rendering &amp; colour pipeline baseline</h2>
+<div class="flow"><span>RAW file (CR3/CR2/NEF/ARW/DNG…)</span> → <b>largest embedded JPEG extracted</b> → <span>decoded by browser</span> → <span>WebGL2 shader (sRGB-ish gamma 2.2)</span> → <span>sRGB canvas</span> → <span>JPEG 0.92, no ICC</span></div>
+<p class="sub">Flow for non-RAW: original file decoded by the browser → same shader → same output. Exported JPEGs are produced from the original (JPEG) or the embedded preview (RAW), never from the grid thumbnail.</p>
+<table><thead><tr><th>Stage</th><th>Current state (verified in code)</th><th>Gap vs v59 goal</th></tr></thead><tbody>
+<tr><td>RAW decode</td><td><code>embeddedPreview()</code> scans SOI…EOI candidates and keeps the largest that decodes — i.e. the <b>camera/software-rendered JPEG preview</b> inside the RAW container. Sensor data is never decoded.</td><td class="gap">No demosaic. Colour is Canon's (or whoever wrote the preview), not a JOY raw rendering</td></tr>
+<tr><td>Camera colour</td><td>None. Camera/lens model only used for lens-profile matching and status text.</td><td class="gap">No colour matrices / DCP / camera profile; CR3/CR2 specifics unimplemented</td></tr>
+<tr><td>White balance</td><td>Relative <code>temp</code>/<code>tint</code> sliders → channel gains in linearised space (<code>gl.js</code> :235–240). <code>wbMode: 'shot'</code> default = no change</td><td class="gap">No as-shot WB from RAW metadata; no unprocessed WB state</td></tr>
+<tr><td>Exposure</td><td><code>lens · pow(2, ev)</code> in linear, then back to gamma 2.2. Range −2…+2 EV</td><td class="mid">Works on the already-tone-mapped preview; no headroom above preview clipping</td></tr>
+<tr><td>Highlight / shadow</td><td><code>highlights/shadows/whites/blacks</code> as additive shaped terms on display-referred values (<code>gl.js</code> :242–247). Highlights are pushed further toward white rather than recovered</td><td class="gap">No highlight reconstruction or roll-off, no true shadow recovery from raw headroom</td></tr>
+<tr><td>Tone curves</td><td>User curve LUT texture (<code>u_curve</code>, <code>u_curveOn</code>); B&amp;W mixer, HSL, 4-way grading, calibration in the same pass</td><td class="ok">Reusable as the output stage of any new pipeline</td></tr>
+<tr><td>Colour space / transfer</td><td><code>toLinear = pow(c, 2.2)</code>, <code>toSrgb = pow(c, 1/2.2)</code> — a power approximation, not the piecewise sRGB curve. No working space, no wide-gamut input, no ICC read, no ICC embed on export; canvas is default sRGB</td><td class="gap">Not colour-managed. No display management, no output conversion, no 16-bit/prophoto-style working space</td></tr>
+<tr><td>Sharpening / NR</td><td>In-shader box blurs with edge masks (<code>u_sharp*</code>, <code>u_nrL*</code>, <code>u_nrC*</code>) on display-referred pixels; renderer adapts radius to output height</td><td class="mid">No raw-domain sharpening / noise reduction; reusable as the detail stage</td></tr>
+<tr><td>Default profile</td><td>Identity: what the embedded/original JPEG contains is what you see with all sliders at 0</td><td class="gap">No JOY default rendering profile</td></tr>
+<tr><td>Preview vs export</td><td>Both call <code>toGL(edit, photo)</code> → <code>renderToCompat()</code> (WebGL2, CPU twin fallback). Before/After video also renders both states through <code>renderToCompat</code> with <code>bypass</code> for “before”</td><td class="ok">Structurally consistent already — keep this invariant</td></tr>
+<tr><td>Export</td><td>JPEG only, quality 0.92, dims from source capped at 12,000 px; <code>jpegFor()</code> app.js:2562. RAW originals can be copied out untouched ("raw"/"both" in Save). PNG is imported, not exported</td><td class="mid">No PNG/TIFF output, no quality choice, no ICC tag</td></tr>
+</tbody></table>
+<div class="note"><b>Measurement baseline — stated honestly.</b> The repository contains only JPEG samples (<code>assets/samples</code>, 5 files) and a <em>synthetic placeholder</em> <code>IMG_2001.CR3</code> used by tests to exercise the embedded-preview path. There is no real Canon RAW in the repo and none will be bundled. A quantitative RAW comparison (Lightroom vs JOY vs a reference decoder) requires real CR3/CR2 files: the diagnostics harness will read them <b>locally</b> through the file picker (never uploaded, never committed) and print neutral/skin/saturated-patch ΔE-like metrics and highlight-roll-off curves in the browser. Numeric checks on synthetic patches can run in CI without any RAW.</div>
+
+<h2 id="gaps">4. Feature-by-feature gap analysis (brief vs today)</h2>
+<table><thead><tr><th>Brief area</th><th>Exists today</th><th>Missing / to build</th></tr></thead><tbody>
+<tr><td><b>P1 — Adaptive experience</b></td><td>Onboarding overlay (welcome, name, theme, flow); Settings › Workspace has name, language, replay intro; theme + light/dark persisted</td><td class="gap">Experience-level step (Learner / Creator / Professional) and its effects; changeable later in Settings; Learning Mode toggle; behaviour-based adaptive assistance; persistence key; per-level progressive disclosure</td></tr>
+<tr><td><b>P1 — AI Photo Coach</b></td><td>Develop panel with real controls; local CV statistics exist in <code>smartsort-engine.js</code> (sharpness, exposure, clipping, composition, noise, similarity — computed on a downscaled canvas); honest optional-remote pattern</td><td class="gap">Coach engine (5 categories, technical-vs-creative wording, control mapping), assistant panel in Develop, ranked suggestions, apply-one / dismiss / review, real parameter translation, optional external-service abstraction</td></tr>
+<tr><td><b>P2 — Session Consistency</b></td><td>Library multi-select; Cull stages; photo pairing; per-photo edit/history; preset apply to selection; <code>xmp.js</code> recipes</td><td class="gap">Lighting classification, reference selection, per-image deltas computed against the reference, review UI with original / corrected preview / values / confidence, accept / reject / adjust / accept-all / undo, async pipeline with progress + cancel + cache</td></tr>
+<tr><td><b>P3 — Before &amp; After video</b></td><td>Working generator: WebCodecs + custom MP4/WebM muxers, real engine frames (original vs edited), h/v wipe, 16:9 / 9:16 / 4:5 / 1:1 / original aspect, duration, uploaded-image watermark, preset-name pill, progress, cancel, codec fallback + errors. Entry: dev-dock button</td><td class="gap">Split comparison and fade transition styles, transition-speed control, explicit resolution choice, built-in JOY STUDIO wordmark / custom branding options, in-modal preview before export, entry from edited-image actions and from a selected group</td></tr>
+<tr><td><b>Parallel — RAW &amp; colour</b></td><td>Embedded-preview RAW path; single-pass engine shared by preview/export/video; custom curves; honest compat fallback</td><td class="gap">Real raw decode + demosaic, camera colour, raw-domain WB/highlight/shadow, colour-managed output (ICC), default rendering profile, diagnostics + comparisons, safe versioned migration</td></tr>
+</tbody></table>
+
+<h2 id="risks">5. Risks to existing functionality</h2>
+<table><thead><tr><th>Risk</th><th>Why it matters</th><th>Mitigation</th></tr></thead><tbody>
+<tr><td>Render-engine changes altering old projects</td><td>Existing edits/presets replay through the shader; changing default math would silently shift already-edited photos</td><td>Version the pipeline (new behaviour behind an explicit profile/version on the photo or global opt-in); legacy edits keep the v58 path; golden-render regression tests comparing outputs before/after</td></tr>
+<tr><td>Edit-model / preset / XMP compatibility</td><td>History entries, <code>joy.edits.v1</code>, <code>joy.presets.v1</code>, XMP round-trip rely on field names and clamping</td><td>Additive fields only, with defaults in <code>newEdit()</code> + <code>normalizeEdit</code>; never rename; <code>xmp-roundtrip</code>, <code>preset-management</code>, <code>develop-*</code> suites re-run</td></tr>
+<tr><td>Onboarding / settings changes</td><td>Existing users must not be re-onboarded or disrupted; <code>joy.onboard.v1</code> gates the overlay</td><td>New experience step shown only during first-run onboarding; existing keys untouched; replay intro remains opt-in; defaults neutral for existing users (level inferred as Creator-like, Learning Mode off)</td></tr>
+<tr><td>IndexedDB schema</td><td>Bumping <code>DB_VERSION</code> wrongly can break libraries; a v58 test hard-coded version 2 (already fixed)</td><td>Additive v3→v4 only, no destructive migration; tests open without a version</td></tr>
+<tr><td>EN/FR parity</td><td><code>i18n-parity</code> requires 1:1 keys and all used keys present</td><td>Every new string added to both dictionaries in the same commit; parity suite each phase</td></tr>
+<tr><td>Main-thread stalls on large photos / collections</td><td>Analysis over many images or full-res RAW would freeze the editor</td><td>Workers (new) for analysis; downscaled proxy for analysis (never for export); yields, progress, cancel, cache keyed by image id + edit hash; video frames already chunked through WebCodecs</td></tr>
+<tr><td>Video memory / codec support</td><td>Long or high-res exports can exhaust memory or hit unsupported codecs (Safari/Firefox differences)</td><td>Keep ≤1080-class encode dimensions, codec probe with fallback, honest capability message; resolution selector bounded by what <code>VideoEncoder.isConfigSupported</code> reports</td></tr>
+<tr><td>External AI calls</td><td>Leaking photos or keys; pretending AI ran</td><td>Local engine is the default and always real; external endpoint opt-in per request with explicit consent and preview-only payload; key in <code>sessionStorage</code>; failures surfaced as failures</td></tr>
+<tr><td>Repo / deploy hygiene</td><td>Deploy clone in <code>/tmp</code> lost its git HEAD/config metadata today (tmp cleaner)</td><td>Metadata restored this phase; verify tree + commit before each push; explicit file staging; live verification after deploy</td></tr>
+</tbody></table>
+
+<h2 id="plan">6. Proposed phased implementation plan</h2>
+<p class="sub">One phase at a time, tested before the next starts. Each phase ends with: its own automated suite, full regression (all existing suites + i18n parity), a dedicated HTML report with screenshots, a commit + push, and a live check.</p>
+
+<div class="phase"><span class="tag">Phase 1 · core + AI</span>
+<h3>Adaptive Experience, Learning Mode, AI Photo Coach</h3>
+<table><thead><tr><th>Step</th><th>Work</th><th>New files</th></tr></thead><tbody>
+<tr><td>1A Adaptive experience</td><td>Experience step in onboarding (Learner / Creator / Professional with short, honest descriptions of what changes); store in <code>joy.experience.v1</code> (level, learningMode, signals, version); Settings › Guidance to change level &amp; toggle Learning Mode anytime; progressive disclosure rules applied through <code>body[data-level]</code>/<code>data-learn</code> attributes so advanced tools stay reachable; behaviour signals (correct repeated use, dismissals, struggles, explanation requests) recorded locally and only tune guidance frequency/detail — never hide capabilities</td><td><code>js/adaptive.js</code>, <code>css/guidance.css</code>, Settings section</td></tr>
+<tr><td>1B AI Photo Coach</td><td>Local <code>PhotoAnalysisEngine</code>: sample the photo on a downscaled canvas inside a Web Worker; compute exposure/histogram, clipping, contrast distribution, WB cast estimates, skin-like hue regions, saturation, composition (subject/negative space/balance/horizon), sharpness map, noise estimate. Feedback items carry: category, severity wording (Potential issue / Possible improvement / Creative observation / Consider trying), technical-vs-creative classification, explanation “why”, and a mapping to real edit fields with a real magnitude. No item without a working control mapping. Panel opened from Develop (button in Develop header): overall summary, category sections, ranked suggestions, Apply (writes mapped fields through normal edit + history, shows before/after immediately), Dismiss, Review all → apply selected. Optional remote vision reuses the Smart Sort consent/sessionStorage pattern; off by default</td><td><code>js/coach-engine.js</code>, <code>js/coach-worker.js</code>, <code>js/coach.js</code>, <code>css/coach.css</code></td></tr>
+<tr><td>Tests</td><td>New <code>tests/adaptive-coach.mjs</code>: onboarding shows level step for new profile; level + Learning Mode persist and change live; existing profile (pre-set <code>joy.onboard.v1</code>) is not re-onboarded; advanced controls remain reachable at every level; coach on real sample images produces multi-category items; wording classification check; every applied suggestion changes the rendered pixels (non-trivial pixel delta) and the corresponding edit field; dismiss leaves edit untouched; undo restores; worker path + progress + cancel; remote endpoint failure reported honestly with zero network by default</td><td></td></tr>
+</tbody></table>
+</div>
+
+<div class="phase"><span class="tag">Phase 2 · core</span>
+<h3>Session Consistency AI</h3>
+<table><thead><tr><th>Step</th><th>Work</th><th>New files</th></tr></thead><tbody>
+<tr><td>Analysis</td><td>Group selection from Library multi-select, Cull stages and Develop filmstrip → “Check consistency”. Worker-based per-image statistics (exposure, WB estimate, tint, contrast, highlight/shadow distribution, saturation, overall colour, sharpness/noise baseline). Lighting-environment classification (outdoor daylight, indoor warm, night, flash, mixed) with confidence and explanation</td><td><code>js/consistency-engine.js</code>, <code>js/consistency-worker.js</code></td></tr>
+<tr><td>Reference &amp; corrections</td><td>Reference chosen by user or suggested (best-exposed, most neutral, median lighting); per-image correction computed as a <b>delta from that image's own state toward the reference</b> using only existing edit fields (exposure, temp, tint, contrast, highlights, shadows, vibrance/saturation, curves), preserving intentional differences (e.g. excluded/burst variants, lighting class mismatch flagged not forced), with confidence and one-line reason; “same values nowhere” — deltas differ per image by construction and tested</td><td><code>js/consistency.js</code>, <code>css/consistency.css</code></td></tr>
+<tr><td>Review &amp; apply</td><td>Modal/side panel: original vs suggested corrected preview (rendered by real <code>renderToCompat</code>), proposed values, explanation, confidence; accept/reject per image, manual adjust before applying, accept all, undo applied; nothing touches originals; async with progress + cancel + result cache; service abstraction for optional external analysis with consent</td><td></td></tr>
+<tr><td>Tests</td><td><code>tests/session-consistency.mjs</code>: multi-select group analysis; reference selection and suggested reference; corrections differ per image and move each toward reference by measured stats; intentional-difference guard; accept/reject/manual adjust/accept-all/undo; originals untouched (byte compare); no freeze (event-loop responsiveness during run); cancel; cache reuse; honest remote failure</td><td></td></tr>
+</tbody></table>
+</div>
+
+<div class="phase"><span class="tag">Phase 3 · core</span>
+<h3>Before &amp; After Video Generator — extend the existing working generator</h3>
+<table><thead><tr><th>Step</th><th>Work</th><th>New files</th></tr></thead><tbody>
+<tr><td>Transitions &amp; controls</td><td>Add <code>split</code> (side-by-side composition) and <code>fade</code> (cross-dissolve) to <code>drawBAFrame</code>; transition speed control; explicit resolution selector (e.g. 720p / 1080p tiers validated by <code>isConfigSupported</code>); built-in JOY STUDIO wordmark option alongside uploaded logo and custom text; live preview strip/player in the dialog rendered with the same <code>drawBAFrame</code> before encoding</td><td>Code in existing <code>app.js</code> video block (or extracted <code>js/video.js</code> with same exports)</td></tr>
+<tr><td>Entries</td><td>Open from Develop edited-image actions (menu + stage toolbar) and from a selected group where supported (Library multi-select, filmstrip); pick photo or run a sequence of selected photos as sequential clips</td><td></td></tr>
+<tr><td>Tests</td><td><code>tests/video-export.mjs</code>: real original + edited frames differ as expected; each style renders (pixel probes for wipe/split/fade); each aspect + resolution has even dims and correct ratio without stretching; exported MP4/WebM blob non-trivial, decodable via <code>&lt;video&gt;</code> element (dimensions/duration); watermark/label pixels present; progress reaches 100%; forced codec failure surfaces honest error; cancel aborts cleanly</td><td></td></tr>
+</tbody></table>
+</div>
+
+<div class="phase"><span class="tag">Parallel foundation · highest regression risk — done last with dedicated gating</span>
+<h3>RAW rendering &amp; colour pipeline + diagnostics</h3>
+<table><thead><tr><th>Step</th><th>Work</th><th>New files</th></tr></thead><tbody>
+<tr><td>Diagnostics harness (<code>RawRenderingDiagnostics</code>)</td><td>Local-only page/section: load real RAW or JPEG files via picker, render through JOY, report histogram/clipping, neutral-patch drift, skin/saturated patch shifts, tone-curve response, preview-vs-export delta; export JSON/PNG comparison sheet. No uploads, nothing committed from user files</td><td><code>js/rawdiag.js</code></td></tr>
+<tr><td>Pipeline upgrade</td><td>Evaluate a real RAW decode path feasible for static hosting (pure-JS/WASM camera decoder for CR3/CR2 first), linear working space, camera colour matrices, raw WB, highlight reconstruction/roll-off, shadow recovery, proper sRGB piecewise transfer, ICC-aware output, optional default rendering profile, raw-domain sharpening/NR ordering. Every change behind a versioned profile; existing edits keep v58 rendering unless the user opts into the new profile (documented, with migration notice, never silent)</td><td>New raw/colour modules; migration note in report</td></tr>
+<tr><td>Tests</td><td><code>tests/raw-pipeline.mjs</code>: formats still import; embedded-preview fallback intact when decoder unavailable; controls still move pixels; preview vs export Δ small; colour-shift measurements on synthetic patches within tolerance; old-project golden renders unchanged; presets/XMP round-trip intact; CR3/CR2 path exercised with a real local file when provided by the user (otherwise reported as not exercised — never claimed)</td><td></td></tr>
+</tbody></table>
+</div>
+
+<h2 id="ai">7. AI integration &amp; privacy approach</h2>
+<div class="grid">
+<div class="card"><h3>Default: local, real, deterministic</h3><p>Coach and Session Consistency run on the user's own pixels in a Worker using real image statistics. Every suggestion maps to existing edit fields and changes the rendered image — verified by pixel-delta tests. No suggestion is shown without a working control mapping.</p></div>
+<div class="card"><h3>Optional external model</h3><p>Same pattern already shipped and tested in Smart Sort: a Settings field for an endpoint + key, key only in <code>sessionStorage</code>, explicit per-use consent naming exactly what is sent (a reduced preview + dimensions), failures marked as failures with HTTP status, nothing fabricated. No keys in source. Off by default → zero external requests (asserted by tests).</p></div>
+<div class="card"><h3>Originals and privacy</h3><p>All new stores remain in the local IndexedDB / localStorage per browser. Session corrections, coach applies and video exports are non-destructive; originals are never rewritten. Without an account nothing leaves the device.</p></div>
+</div>
+
+<h2 id="report">8. Phase 0 report (brief template)</h2>
+<table><thead><tr><th>Field</th><th>Phase 0</th></tr></thead><tbody>
+<tr><td><b>What was implemented</b></td><td>Full read-only audit of the v58 application and repository; architecture and reusable-component map; RAW/colour pipeline baseline; gap analysis; risk register; phased plan above. <b>No product features implemented — by design (gate).</b></td></tr>
+<tr><td><b>Existing files changed</b></td><td>None in the product. (Deploy clone <code>/tmp/joy-studio-deploy</code>: restored missing git <code>HEAD</code> and <code>config</code> metadata written by the tmp cleaner; working tree untouched.)</td></tr>
+<tr><td><b>New files created</b></td><td><code>report-phase0-v59.html</code> (this report)</td></tr>
+<tr><td><b>Fully functional</b></td><td>Nothing new yet; all v58 functionality remains as committed at <code>4939210</code>.</td></tr>
+<tr><td><b>Remaining / incomplete</b></td><td>All four work streams — Phase 1 (Adaptive + Coach), Phase 2 (Session Consistency), Phase 3 (Video extension), RAW/colour pipeline — not started, pending plan acceptance.</td></tr>
+<tr><td><b>What was tested</b></td><td>Static inspection only: file/line metrics, symbol and flow verification by reading the source of the renderer, RAW import path, edit/history model, export path, video encoder, onboarding and settings. No tests were run or needed for this read-only phase; the v58 baseline was fully green (21 suites + i18n parity 1561/1561).</td></tr>
+<tr><td><b>Known limitations (current baseline)</b></td><td>RAW = embedded JPEG preview (no demosaic, no camera colour, no raw headroom); gamma-2.2 approximation, no ICC / wide-gamut management; JPEG-only export at 0.92; no Workers/WebGPU in the app yet; video generator lacks split/fade/speed/resolution/preview and group entry; no experience level, Learning Mode or Coach; no real RAW fixture in the repo.</td></tr>
+<tr><td><b>Risks to existing functionality</b></td><td>See section 5 — the dominant risks are render-engine changes affecting existing projects (mitigated by versioned pipeline + golden renders) and edit-model/preset compatibility (mitigated by additive fields only).</td></tr>
+<tr><td><b>Recommended next step</b></td><td>Phase 1: Adaptive Experience + Learning Mode + AI Photo Coach, with its own suite, full regression, report and deploy.</td></tr>
+</tbody></table>
+
+<p class="sub" style="margin-top:26px">JOY STUDIO · v59 Phase 0 · prepared from repository inspection at commit <code>4939210</code> · <a href="https://joyy02876.github.io/joy-studio/" style="color:var(--accent)">live app</a> · <a href="https://joyy02876.github.io/joy-studio/report-smart-sort-v58.html" style="color:var(--accent)">v58 report</a></p>
+</main></body></html>
